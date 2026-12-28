@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS games (
+ id TEXT PRIMARY KEY, customer_id TEXT NOT NULL REFERENCES customers(id),
+ name TEXT NOT NULL, bundle_id TEXT NOT NULL, token_hash TEXT NOT NULL,
+ enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);

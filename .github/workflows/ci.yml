@@ -1,0 +1,38 @@
+name: Validate source
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '22'
+      - run: npm test
+      - run: cp .openai/hosting.example.json .openai/hosting.json
+      - run: npm run build
+      - run: npm run validate
+
+  timed-exit:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: examples/timed-exit
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Compile iPhoneOS test library
+        run: sh build_dylib.sh
+      - name: Test exit engine using macOS child processes
+        run: |
+          xcrun clang -fobjc-arc -fblocks -O2 -framework Foundation Tests/host_harness.m -o "$RUNNER_TEMP/gameaccess-exit-host"
+          python3 Tests/test_exit.py "$RUNNER_TEMP/gameaccess-exit-host"

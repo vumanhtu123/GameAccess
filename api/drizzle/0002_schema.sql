@@ -1,0 +1,3 @@
+CREATE TABLE IF NOT EXISTS audit (
+ id INTEGER PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL,
+ customer_id TEXT, game_id TEXT, detail TEXT NOT NULL);
