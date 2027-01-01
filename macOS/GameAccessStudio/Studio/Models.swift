@@ -122,6 +122,39 @@ struct IPAReview: Codable, Identifiable, Equatable {
         (game.pendingBuild?.id ?? game.releaseID ?? "")==buildID
     }
 }
+struct IPADeliveryBatch:Codable,Equatable,Identifiable {
+    var id=UUID().uuidString
+    var gameID:String
+    var artifactIDs:[String]
+    var reviews:[IPAReview]
+    var operation:String?
+    func matches(_ game:StudioGame)->Bool {
+        guard gameID==game.id,!game.deleted,!game.isExpired,let artifacts=game.signedArtifacts,
+              artifacts.count==5,artifactIDs==artifacts.map(\.id),Set(artifactIDs).count==5,
+              reviews.count==5,Set(reviews.map(\.id)).count==5 else{return false}
+        let builds=artifacts.compactMap{UInt64($0.build)}
+        guard builds.count==5,builds[0]<=UInt64.max-4,Set(artifacts.map(\.version)).count==1,
+              builds.enumerated().allSatisfy({$0.element==builds[0]+UInt64($0.offset)}) else{return false}
+        return zip(reviews,artifacts).allSatisfy {review,artifact in
+            review.buildID==artifact.id && review.matches(game) && review.sourcePath==artifact.outputPath &&
+            review.version==artifact.version && review.build==artifact.build && review.bundleID==artifact.bundleID
+        }
+    }
+    var uploadedCount:Int {reviews.filter{$0.deliveryState=="delivery_requested"}.count}
+    var uncertainCount:Int {reviews.filter{["delivery_attention","delivering"].contains($0.deliveryState)}.count}
+    var unattempted:[IPAReview] {reviews.filter{!$0.hasDeliveryAttempt}}
+    func needsVerification(credentialID:String)->[IPAReview] {unattempted.filter{!$0.verifiedForDelivery(credentialID:credentialID)}}
+    func deliverable(credentialID:String)->[IPAReview] {
+        let remaining=unattempted
+        return !remaining.isEmpty && remaining.allSatisfy{$0.verifiedForDelivery(credentialID:credentialID)} ? remaining:[]
+    }
+}
+extension IPAReview {
+    var hasDeliveryAttempt:Bool {handedOffAt != nil || deliveryReport != nil || ["delivering","delivery_requested","delivery_attention"].contains(deliveryState)}
+    func verifiedForDelivery(credentialID:String)->Bool {
+        deliveryState=="verified" && verification?.allowsUpload==true && verification?.artifactSHA256==sha256 && verification?.credentialID==credentialID
+    }
+}
 struct StudioGame: Codable, Identifiable {
     var id: String
     var name: String
@@ -146,6 +179,7 @@ struct StudioGame: Codable, Identifiable {
     var apiOrigin = ""
     var signingOptions: SigningOptions?
     var signedArtifacts:[SignedArtifact]?
+    var deliveryBatch:IPADeliveryBatch?
     var isExpired: Bool { expiresAt.map { $0 <= Date() } ?? false }
     var hasSuccessfulBuild: Bool { !outputPath.isEmpty }
     var visible: Bool { !deleted && !isExpired && hasSuccessfulBuild }
@@ -166,7 +200,7 @@ struct StudioGame: Codable, Identifiable {
     }
     mutating func recordSuccessfulBuild(version:String,build:String,output:String,at:Date=Date()) {
         let completed=Date(timeIntervalSince1970:floor(at.timeIntervalSince1970))
-        signedArtifacts=nil
+        signedArtifacts=nil;deliveryBatch=nil
         signedVersion=version;signedBuild=build;outputPath=output;builtAt=completed
         let pending=PendingBuild(completedAt:completed,version:version,build:build)
         if managed {pendingBuild=pending}
@@ -200,6 +234,7 @@ struct Catalog: Codable {
     var games: [StudioGame] = []
     var ipaReview:IPAReview?
     var signingBatch:SigningBatch?
+    var deliveryBatchGameID:String?
 }
 final class CatalogStore {
     let directory: URL

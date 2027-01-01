@@ -4,7 +4,7 @@ import AppKit
 @MainActor final class RemoteControl {
     weak var state:StudioState?
     let server:RemoteHTTPServer
-    static let uiRevision=16
+    static let uiRevision=17
     static var appVersion:String {Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""}
     private let csrf=UUID().uuidString+UUID().uuidString
     private var commands:[String]=[]
@@ -119,7 +119,7 @@ import AppKit
                 return .json(["error":"App Mac đã cập nhật. Hãy tải lại trang web trước khi thao tác tiếp; yêu cầu này chưa được thực hiện.","reloadRequired":true,"uiRevision":Self.uiRevision],status:409)
             }
             if commands.contains(command) {return .json(snapshot())}
-            guard !state.busy || action=="telegram_pause" else{return .json(["error":"Mac đang xử lý tác vụ. Chờ hoàn tất trước khi thao tác tiếp."],status:409)}
+            guard !state.operationActive || action=="telegram_pause" else{return .json(["error":"Mac đang xử lý tác vụ. Chờ hoàn tất trước khi thao tác tiếp."],status:409)}
             if ["select_input","select_profile","sign","save_name","save_form","telegram_use"].contains(action),body["formID"] as? String != state.formID {
                 return .json(["error":"Phiên ký đã thay đổi trên Mac hoặc thiết bị khác. Tải lại biểu mẫu trước."],status:409)
             }
@@ -175,11 +175,15 @@ import AppKit
                 state.error=nil;state.runJob(remote:true,replaceExisting:body["replaceExisting"] as? Bool==true)
             case "save_name":try state.renameGame(id:state.editingID ?? "",to:body["name"] as? String ?? "")
             case "rename":try state.renameGame(id:try game(body).id,to:body["name"] as? String ?? "")
-            case "verify_review":try state.verifyReviewedIPA(id:body["reviewID"] as? String ?? "",confirmed:body["confirmed"] as? Bool==true)
-            case "deliver_review":try state.deliverReviewedIPA(id:body["reviewID"] as? String ?? "",verificationID:body["verificationID"] as? String ?? "",sha256:body["sha256"] as? String ?? "",confirmed:body["confirmed"] as? Bool==true,warningsAccepted:body["warningsAccepted"] as? Bool==true)
+            case "verify_review":try requireSingleReview();try state.verifyReviewedIPA(id:body["reviewID"] as? String ?? "",confirmed:body["confirmed"] as? Bool==true)
+            case "deliver_review":try requireSingleReview();try state.deliverReviewedIPA(id:body["reviewID"] as? String ?? "",verificationID:body["verificationID"] as? String ?? "",sha256:body["sha256"] as? String ?? "",confirmed:body["confirmed"] as? Bool==true,warningsAccepted:body["warningsAccepted"] as? Bool==true)
             case "check_upload_status":try state.checkUploadStatus(id:body["reviewID"] as? String ?? "",deliveryID:body["deliveryID"] as? String ?? "")
             case "transporter_probe":state.probeTransporter()
             case "transporter_setup","transporter_cancel_setup":throw StudioError("Đã chuyển sang Transporter CLI. Không cần chọn chia sẻ màn hình; tải lại web.")
+            case "prepare_delivery_batch":state.reviewDeliveryBatch(try game(body))
+            case "select_delivery_review":try state.selectDeliveryReview(gameID:try game(body).id,batchID:body["batchID"] as? String ?? "",reviewID:body["reviewID"] as? String ?? "")
+            case "verify_delivery_batch":try state.verifyDeliveryBatch(gameID:try game(body).id,batchID:body["batchID"] as? String ?? "",confirmed:body["confirmed"] as? Bool==true)
+            case "deliver_delivery_batch":try state.deliverDeliveryBatch(gameID:try game(body).id,batchID:body["batchID"] as? String ?? "",manifest:body["manifest"] as? [[String:Any]] ?? [],confirmed:body["confirmed"] as? Bool==true,warningsAccepted:body["warningsAccepted"] as? Bool==true)
             case "review_ipa":state.reviewIPA(try game(body),artifactID:body["artifactID"] as? String)
             case "lock","unlock","delete":
                 let selected=try game(body)
@@ -193,8 +197,12 @@ import AppKit
             default:throw StudioError("Thao tác chưa được hỗ trợ.")
             }
             commands.append(command);if commands.count>256 {commands.removeFirst(commands.count-256)}
-            return .json(snapshot(),status:state.busy || state.readingIPA || state.readingProfile || state.refreshingIdentities || state.refreshingProfiles || state.telegram.working ? 202 : 200)
+            return .json(snapshot(),status:state.operationActive || state.readingIPA || state.readingProfile || state.refreshingIdentities || state.refreshingProfiles || state.telegram.working ? 202 : 200)
         }catch {return .json(["error":error.localizedDescription],status:400)}
+    }
+    private func requireSingleReview()throws {
+        guard let state=state,let review=state.catalog.ipaReview else{return}
+        if state.catalog.games.first(where:{$0.id==review.gameID})?.signedArtifacts?.count==5 {throw StudioError("IPA thuộc lô 5 bản. Dùng Verify lô và xác nhận gửi các bản còn lại để không bỏ sót Build.")}
     }
     private func game(_ body:[String:Any]) throws -> StudioGame {
         guard let id=body["gameID"] as? String,let game=state?.catalog.games.first(where:{$0.id==id && !$0.deleted && !$0.isExpired}) else{throw StudioError("Game đã xóa, hết hạn hoặc không có trên Mac này.")}
@@ -235,6 +243,28 @@ import AppKit
         state.signingOptions.noGetTaskAllow=form["noGetTaskAllow"] as? Bool ?? true
         state.files=files;state.injectMode=inject;state.manageGame=manage
     }
+    private func deliveryBatchDTO(_ s:StudioState)->[String:Any] {
+        guard let id=s.catalog.deliveryBatchGameID ?? s.catalog.ipaReview?.gameID,
+              let game=s.catalog.games.first(where:{$0.id==id}),!game.deleted,!game.isExpired,let artifacts=game.signedArtifacts,artifacts.count==5 else{return [:]}
+        let idle = !s.operationActive && !s.readingIPA && !s.restoringDraft
+        let ready=s.transporterAvailable() && s.appleCredentials != nil && !s.loadingAppleConnection
+        guard let batch=game.deliveryBatch,batch.matches(game) else {
+            let already=s.catalog.ipaReview.map{$0.gameID==game.id && $0.matches(game) && $0.deliveryState=="delivery_requested" ? 1:0} ?? 0
+            return ["available":true,"prepared":false,"gameID":game.id,"name":game.name,"uploaded":already,"uncertain":0,"total":5,"canPrepare":idle,"canVerify":false,"canDeliver":false,"items":artifacts.map{["build":$0.build,"version":$0.version,"state":"unprepared"]}]
+        }
+        let credential=s.appleCredentials?.id ?? ""
+        let pending=batch.needsVerification(credentialID:credential)
+        let deliverable=batch.deliverable(credentialID:credential)
+        let items:[[String:Any]]=batch.reviews.map {ticket in
+            let verification=ticket.verification,report=ticket.deliveryReport
+            return ["id":ticket.id,"version":ticket.version,"build":ticket.build,"bundleID":ticket.bundleID,"fileName":ticket.fileName,"sha256":ticket.sha256,"state":ticket.deliveryState,"message":ticket.deliveryMessage,
+                    "verificationID":verification?.id ?? "","needsVerify": !ticket.hasDeliveryAttempt && !ticket.verifiedForDelivery(credentialID:credential),"canDeliver": !ticket.hasDeliveryAttempt && ticket.verifiedForDelivery(credentialID:credential),
+                    "errors":report?.errors ?? verification?.errors ?? [],"warnings":report?.warnings ?? verification?.warnings ?? [],"canSelect":idle]
+        }
+        return ["available":true,"prepared":true,"id":batch.id,"gameID":game.id,"name":game.name,"total":5,"uploaded":batch.uploadedCount,"uncertain":batch.uncertainCount,"operation":batch.operation ?? "","items":items,
+                "canPrepare":false,"canVerify":idle && ready && !pending.isEmpty,"verifyCount":pending.count,
+                "canDeliver":idle && ready && !deliverable.isEmpty,"deliverCount":deliverable.count]
+    }
     func snapshot()->[String:Any] {
         guard let s=state else{return [:]}
         let games:[[String:Any]]=s.catalog.games.filter{!$0.deleted && !$0.isExpired}.sorted{$0.createdAt>$1.createdAt}.map {game in
@@ -256,19 +286,19 @@ import AppKit
                     "state":item.deliveryState,"message":staleVerification && item.deliveryState=="verified" ? "Kết quả Verify thuộc cách gửi hoặc kết nối Apple cũ. Verify lại bằng CLI trước khi upload.":item.deliveryMessage,"current":valid,
                     "verification":verified.map{["id":$0.id,"state":$0.state,"summary":$0.summary,"errors":$0.errors,"warnings":$0.warnings,"completedAt":$0.completedAt?.timeIntervalSince1970 ?? 0] as [String:Any]} ?? [:],
                     "deliveryReport":item.deliveryReport.map{["errors":$0.errors,"warnings":$0.warnings,"context":$0.context ?? [],"deliveryID":$0.deliveryID ?? "","appleStatus":$0.appleStatus ?? "","exitCode":$0.exitCode.map{Int($0)} as Any? ?? NSNull(),"timedOut":$0.timedOut,"incomplete":$0.incomplete,"recordedAt":$0.recordedAt.timeIntervalSince1970] as [String:Any]} ?? [:],
-                    "canVerify":valid && ["ready","verify_failed","verify_attention","verified","in_transporter"].contains(item.deliveryState) && transporterInstalled && controlReady && !s.busy && !s.readingIPA,
-                    "canDeliver":valid && item.deliveryState=="verified" && verified?.allowsUpload==true && verified?.artifactSHA256==item.sha256 && verified?.credentialID==s.appleCredentials?.id && controlReady && !s.busy && !s.readingIPA,
+                    "canVerify":valid && ["ready","verify_failed","verify_attention","verified","in_transporter"].contains(item.deliveryState) && transporterInstalled && controlReady && !s.operationActive && !s.readingIPA,
+                    "canDeliver":valid && item.deliveryState=="verified" && verified?.allowsUpload==true && verified?.artifactSHA256==item.sha256 && verified?.credentialID==s.appleCredentials?.id && controlReady && !s.operationActive && !s.readingIPA,
                     "needsModeConfirmation":false,
                     "canHandoff":false]
 
         }
         return ["version":Self.appVersion,"uiRevision":Self.uiRevision,
-                "csrf":csrf,"formID":s.formID,"webURL":s.webURL,"busy":s.busy,"readingIPA":s.readingIPA,"readingProfile":s.readingProfile,"refreshingIdentities":s.refreshingIdentities,"refreshingProfiles":s.refreshingProfiles,"checkingBackend":s.checkingBackend,"restoringDraft":s.restoringDraft,"loadingCredentials":s.loadingCredentials,"status":s.status,
+                "csrf":csrf,"formID":s.formID,"webURL":s.webURL,"busy":s.operationActive,"readingIPA":s.readingIPA,"readingProfile":s.readingProfile,"refreshingIdentities":s.refreshingIdentities,"refreshingProfiles":s.refreshingProfiles,"checkingBackend":s.checkingBackend,"restoringDraft":s.restoringDraft,"loadingCredentials":s.loadingCredentials,"status":s.status,
                 "error":s.error ?? "","credentialStatus":s.credentialStatus,"apiReady":s.readyAPI,"games":games,"logs":Array(s.logs.suffix(80)),
                 "signingBatch":s.catalog.signingBatch.map{["state":$0.state,"gameID":$0.gameID ?? "","current":$0.current,"completed":$0.completed,"builds":$0.builds,"message":$0.message] as [String:Any]} ?? [:],
                 "cleanup":["working":s.cleanupWorking,"blocked":s.maintenanceBlocked,"message":s.cleanupMessage],
                 "service":s.backgroundStatus(),"connection":["origin":s.catalog.settings.apiURL],
-                "telegram":s.telegram.snapshot,"review":review,"transporter":["driver":TransporterCLI.driver,"installed":transporterInstalled,"mode":"cli","message":"Apple altool Verify trước; sau xác nhận riêng, Xcode khởi tạo lượt gửi bằng Transporter/Aspera. Tất cả chạy nền.","controlReady":controlReady,"connectionSaved":s.appleCredentials != nil,"loadingConnection":s.loadingAppleConnection,"connectionStatus":s.appleConnectionStatus],
+                "telegram":s.telegram.snapshot,"review":review,"deliveryBatch":deliveryBatchDTO(s),"transporter":["driver":TransporterCLI.driver,"installed":transporterInstalled,"mode":"cli","message":"Apple altool Verify trước; sau xác nhận riêng, Xcode khởi tạo lượt gửi bằng Transporter/Aspera. Tất cả chạy nền.","controlReady":controlReady,"connectionSaved":s.appleCredentials != nil,"loadingConnection":s.loadingAppleConnection,"connectionStatus":s.appleConnectionStatus],
                 "identities":s.identities,"profiles":s.installedProfiles.map{["path":$0.filename,"name":$0.name,"bundleID":$0.appID]},
                 "form":["gameID":s.editingID ?? "","name":s.gameName,"inputPath":s.ipaPath,"identity":s.catalog.settings.identity,
                         "profile":s.catalog.settings.profilePath,"bundleID":s.profileBundleID,"version":s.appVersionInput,"build":s.appBuildInput,"batchCount":s.batchCount,

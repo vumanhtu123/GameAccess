@@ -1,6 +1,6 @@
 # GameAccess Studio cho macOS
 
-**Bản hiện tại: 0.9.3 (44)** · Web revision **16** · Runtime iOS **1.2.0 (5)**.
+**Bản hiện tại: 0.9.4 (45)** · Web revision **17** · Runtime iOS **1.2.0 (5)**.
 
 Dịch vụ nền trên Mac để thao tác qua web Tailscale: tải IPA trực tiếp từ Telegram, tiêm file, ký, quản lý game và gửi IPA qua công cụ chính thức của Apple. Không cần đăng nhập GameAccess; Telegram/Apple có kết nối riêng khi sử dụng. Điện thoại chỉ gửi lệnh, file và công việc xử lý nằm trên Mac.
 
@@ -31,7 +31,7 @@ Khi nhúng GameAccess, runtime yêu cầu iOS 15+ và bản sao đầu vào có 
 
 Trong **Ký IPA → Nơi lưu kết quả → Số bản ký**, chọn **5 bản liên tiếp · Build +1**. Giữ nguyên Version, dùng Build là số nguyên dương, ví dụ `100` tạo `100`, `101`, `102`, `103`, `104`. Tên đầu ra `Game.ipa` tạo các file `Game-b100.ipa` … `Game-b104.ipa`.
 
-Mac chạy tuần tự dù điện thoại rời trang. Một lô giữ cùng Game ID/key, profile, chứng chỉ, tùy chọn ký và cấu hình tiêm. Nếu ký hoặc đồng bộ backend lỗi, dừng lô và giữ IPA đã hoàn tất. Không tự chạy lại lô sau khi khởi động lại dịch vụ. Trong **History → Chi tiết bản build**, chọn **Duyệt IPA** cho từng Build. Xem [chi tiết lô ký](BATCH_SIGNING_0.9.1.md).
+Mac chạy tuần tự dù điện thoại rời trang. Một lô giữ cùng Game ID/key, profile, chứng chỉ, tùy chọn ký và cấu hình tiêm. Nếu ký hoặc đồng bộ backend lỗi, dừng lô và giữ IPA đã hoàn tất. Không tự chạy lại lô sau khi khởi động lại dịch vụ. Sau khi ký đủ 5 bản, mở **Kiểm tra IPA → Lô 5 IPA**, Verify các bản chưa gửi rồi xác nhận upload toàn bộ danh sách còn lại. Trong History có nút **Duyệt lô 5 IPA**; từng Build vẫn có kết quả riêng. Bản đã gửi được bỏ qua, kết quả chưa rõ không tự gửi lại. Xem [upload cả lô](BATCH_UPLOAD_0.9.4.md). Xem [chi tiết lô ký](BATCH_SIGNING_0.9.1.md).
 
 ## History, key và hạn dùng
 
@@ -127,5 +127,7 @@ Backend cloud độc lập với dịch vụ Mac. Source repo là `studio-v5` v�
 Các kết quả với fixture không bảo đảm mọi IPA được Apple chấp nhận, tốc độ tải thực tế, khả năng chống can thiệp trên thiết bị hoặc uptime tuyệt đối. Runtime overlay không thay thế kiểm soát quyền của máy chủ game. Bộ ví dụ timed-exit độc lập không thay thế GameAccess runtime.
 
 Bản 0.9.3 nhận dạng đúng kết quả upload `No errors, N warning(s), uploading archive…`, giữ cảnh báo eTags và lỗi thật. Chỉ sửa lại trạng thái cũ khi bản ghi có đúng summary thành công, exit 0, output đầy đủ và receipt khớp; không kết nối Apple hoặc upload lại khi đọc lại kết quả. Xem [chi tiết](UPLOAD_WARNINGS_0.9.3.md).
+
+Bản 0.9.4 thêm hàng đợi Verify/Upload đủ 5 IPA, xác nhận một lần cho danh sách đã Verify, theo dõi từng Build, giữ trạng thái qua restart và không gửi trùng.
 
 Các thay đổi gần đây: [UI 0.9.0](UI_0.9.0.md), [lô ký 0.9.1](BATCH_SIGNING_0.9.1.md), bản 0.9.2 sửa dọn thư mục đầu ra/bản duyệt cũ và không chờ Keychain khi chỉ dọn file. Các ghi nhận phiên bản cũ là lịch sử kiểm thử, không phải chỉ dẫn thao tác hiện tại.

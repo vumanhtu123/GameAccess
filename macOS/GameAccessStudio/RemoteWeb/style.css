@@ -26,3 +26,5 @@ nav button{transition:none}.workflow li.is-error{color:#a34d3d}.workflow li.is-e
 
 #batch-progress{width:100%;height:10px;accent-color:var(--accent,#4676f5)}
 .batch-artifacts{display:grid;gap:10px;margin-top:16px}.batch-artifact{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;padding-top:10px;border-top:1px solid var(--border,#e2e8f0)}.batch-artifact small{grid-column:1/-1;overflow-wrap:anywhere}.batch-artifact button{white-space:nowrap}
+
+.delivery-batch-item{padding:14px 0;border-top:1px solid var(--line);min-width:0}.delivery-batch-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.delivery-batch-item .hint{overflow-wrap:anywhere}.batch-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:15px}.batch-actions button{flex:1;min-width:min(220px,100%)}#batch-dialog-summary{max-height:45vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}#batch-dialog-warnings{max-height:25vh;overflow:auto}.delivery-batch .badge{white-space:normal}

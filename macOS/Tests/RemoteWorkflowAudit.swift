@@ -569,7 +569,138 @@ extension AppDelegate {
                 do{try await draftState.restoreSigningDraft(staleDraft);precondition(false,"Changed source accepted")}catch{}
                 precondition(draftState.catalog.games.map(\.id)==[originalDraftGame.id] && !draftState.restoringDraft)
                 print("PASS: unfinished signing form restores source/Version/Build/preset and same game ID; changed inputs reject, draft excludes credentials")
-                print("Remote workflow: 27 integration groups passed; no real games, Apple uploads, Keychain, login items or user files changed")
+                // Every IPA here is synthetic, signed ad-hoc and kept inside the
+                // disposable test roots. No Apple request or Keychain access.
+                @MainActor func makeDeliveryFixture(_ name:String,_ first:Int)throws->StudioGame {
+                    var game=StudioGame.make(name:name,bundleID:"vn.gameaccess.fixture")
+                    let folder=fileRoot.appendingPathComponent("Batch-"+String(first))
+                    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                    var artifacts:[SignedArtifact]=[]
+                    for offset in 0..<5 {
+                        let build=String(first+offset),output=folder.appendingPathComponent("Fixture-b"+build+".ipa")
+                        let package=try IPAPackage.extract(directory.appendingPathComponent("telegram-fixture.ipa"),into:folder.appendingPathComponent("Expanded-"+build))
+                        var info=package.info;info["CFBundleVersion"]=build;info["CFBundleShortVersionString"]="1.0"
+                        try PropertyListSerialization.data(fromPropertyList:info,format:.xml,options:0).write(to:package.app.appendingPathComponent("Info.plist"))
+                        _ = try Command.require("/usr/bin/codesign",["--force","--sign","-",package.app.path])
+                        try package.export(output)
+                        game.recordSuccessfulBuild(version:"1.0",build:build,output:output.path)
+                        artifacts.append(SignedArtifact(id:game.releaseID!,version:"1.0",build:build,bundleID:game.bundleID,outputPath:output.path,builtAt:game.builtAt!))
+                    }
+                    game.signedArtifacts=artifacts;game.locked=true
+                    return game
+                }
+                @MainActor func waitDelivery() async throws {
+                    for _ in 0..<1000 where state.operationActive {try await Task.sleep(nanoseconds:20_000_000)}
+                    precondition(!state.operationActive,"Batch did not settle")
+                }
+                @MainActor func uploadManifest(_ batch:IPADeliveryBatch)->[[String:Any]] {
+                    batch.deliverable(credentialID:state.appleCredentials!.id).map{["reviewID":$0.id,"verificationID":$0.verification!.id,"sha256":$0.sha256]}
+                }
+                let batchCredentials=try TransporterCredentials.validated(username:"batch@example.batchInvalid",password:"batch-fixture-app-password",provider:"")
+                state.appleCredentials=batchCredentials;state.loadingAppleConnection=false
+                state.transporterPreflight={};state.transporterAvailable={true}
+                state.signingGameKey={_,_ in fatalError("Delivery must not read/create/change game keys")}
+                var verifiedBuilds:[String]=[],deliveredBuilds:[String]=[],failedBuild:String?,failedVerifyBuild:String?
+                state.transporterVerify={ticket,file,_ in
+                    verifiedBuilds.append(ticket.build)
+                    precondition((try? IPAReviewService.digest(file))==ticket.sha256)
+                    var verified=ticket.verification!;verified.state="passed";verified.completedAt=Date();verified.packagePath=file.path
+                    verified.driver=TransporterCLI.driver;verified.credentialID=batchCredentials.id;verified.warnings=["Fixture warning for Build "+ticket.build]
+                    if ticket.build==failedVerifyBuild {verified.state="failed";verified.errors=["Fixture Verify failed"]}
+                    return verified
+                }
+                state.transporterDeliver={ticket,file,_ in
+                    deliveredBuilds.append(ticket.build)
+                    precondition((try? IPAReviewService.digest(file))==ticket.sha256)
+                    if ticket.build==failedBuild {throw TransporterDeliveryFailure(report:TransporterDeliveryReport(errors:["Fixture delivery failed"],exitCode:1))}
+                }
+                let deliveryGame=try makeDeliveryFixture("Five build delivery",100)
+                state.catalog.games.append(deliveryGame)
+                var already=try IPAReviewService.prepare(deliveryGame,root:store.directory)
+                already.deliveryState="delivery_requested";already.handedOffAt=Date();already.deliveryReport=TransporterDeliveryReport(exitCode:0)
+                state.catalog.ipaReview=already;try state.persist()
+                let immutableBefore=state.catalog.games.map{($0.id,$0.builtAt,$0.expiresAt,$0.locked)}
+                _ = try await command("prepare_delivery_batch",["gameID":deliveryGame.id]);try await waitDelivery()
+                var queue=state.catalog.games.first(where:{$0.id==deliveryGame.id})!.deliveryBatch!
+                let queueID=queue.id
+                precondition(queue.matches(deliveryGame) && queue.uploadedCount==1 && queue.reviews.last?.id==already.id)
+                let lastArtifact=deliveryGame.signedArtifacts!.last!
+                _ = try await command("review_ipa",["gameID":deliveryGame.id,"artifactID":lastArtifact.id]);try await waitDelivery()
+                precondition(state.catalog.ipaReview?.id==already.id && state.catalog.ipaReview?.deliveryState=="delivery_requested")
+                _ = try await command("select_delivery_review",["gameID":deliveryGame.id,"batchID":queueID,"reviewID":queue.reviews[0].id])
+                try await expectStatus("verify_review",["reviewID":queue.reviews[0].id,"confirmed":true],400)
+                try await expectStatus("verify_delivery_batch",["gameID":deliveryGame.id,"batchID":queueID],400)
+                let verifyBatch=try await command("verify_delivery_batch",["gameID":deliveryGame.id,"batchID":queueID,"confirmed":true]);precondition(verifyBatch.0==202)
+                let concurrent=try await command("new");precondition(concurrent.0==409)
+                try await waitDelivery()
+                precondition(verifiedBuilds==["100","101","102","103"] && deliveredBuilds.isEmpty)
+                queue=state.catalog.games.first(where:{$0.id==deliveryGame.id})!.deliveryBatch!
+                let manifest=uploadManifest(queue)
+                precondition(manifest.count==4 && queue.reviews.last?.deliveryState=="delivery_requested")
+                let payload:[String:Any]=["gameID":deliveryGame.id,"batchID":queueID,"manifest":manifest,"confirmed":true,"warningsAccepted":true]
+                var batchInvalid=payload;batchInvalid["confirmed"]=false;try await expectStatus("deliver_delivery_batch",batchInvalid,400)
+                batchInvalid=payload;batchInvalid["warningsAccepted"]=false;try await expectStatus("deliver_delivery_batch",batchInvalid,400)
+                batchInvalid=payload;batchInvalid["manifest"]=Array(manifest.dropLast());try await expectStatus("deliver_delivery_batch",batchInvalid,400)
+                var changed=manifest;changed[0]["sha256"]=String(repeating:"0",count:64);batchInvalid=payload;batchInvalid["manifest"]=changed;try await expectStatus("deliver_delivery_batch",batchInvalid,400)
+                let batchCommand=UUID().uuidString
+                _ = try await command("deliver_delivery_batch",payload,id:batchCommand);try await waitDelivery()
+                precondition(deliveredBuilds==["100","101","102","103"])
+                queue=state.catalog.games.first(where:{$0.id==deliveryGame.id})!.deliveryBatch!
+                precondition(queue.uploadedCount==5 && queue.unattempted.isEmpty)
+                _ = try await command("deliver_delivery_batch",payload,id:batchCommand)
+                try await expectStatus("deliver_delivery_batch",payload,400)
+                precondition(deliveredBuilds.count==4)
+                let restoredDelivery=StudioState(signer:bridge,storeOverride:store,loadKeychain:false)
+                precondition(restoredDelivery.catalog.games.first(where:{$0.id==deliveryGame.id})?.deliveryBatch?.uploadedCount==5)
+                _ = try await command("new")
+                _ = try await command("prepare_delivery_batch",["gameID":deliveryGame.id]);try await waitDelivery()
+                precondition(state.catalog.games.first(where:{$0.id==deliveryGame.id})?.deliveryBatch?.id==queueID)
+                let immutableAfter=state.catalog.games.map{($0.id,$0.builtAt,$0.expiresAt,$0.locked)}
+                precondition(immutableBefore.count==immutableAfter.count && zip(immutableBefore,immutableAfter).allSatisfy{a,b in a.0==b.0 && a.1==b.1 && a.2==b.2 && a.3==b.3})
+                print("PASS: batch preparation keeps the already-uploaded last Build; Verify covers four pending items; exact four-item confirmation, warning acceptance, hash/receipt guards, replay protection and persistent per-game results; no key/history changes")
+                let partialGame=try makeDeliveryFixture("Partial batch delivery",200)
+                state.catalog.games.append(partialGame);try state.persist()
+                _ = try await command("prepare_delivery_batch",["gameID":partialGame.id]);try await waitDelivery()
+                var partialQueue=state.catalog.games.first(where:{$0.id==partialGame.id})!.deliveryBatch!
+                _ = try await command("verify_delivery_batch",["gameID":partialGame.id,"batchID":partialQueue.id,"confirmed":true]);try await waitDelivery()
+                failedBuild="201"
+                _ = try await command("deliver_delivery_batch",["gameID":partialGame.id,"batchID":partialQueue.id,"manifest":uploadManifest(state.catalog.games.first(where:{$0.id==partialGame.id})!.deliveryBatch!),"confirmed":true,"warningsAccepted":true]);try await waitDelivery()
+                partialQueue=state.catalog.games.first(where:{$0.id==partialGame.id})!.deliveryBatch!
+                precondition(partialQueue.uploadedCount==1 && partialQueue.uncertainCount==1 && partialQueue.deliverable(credentialID:batchCredentials.id).map(\.build)==["202","203","204"])
+                precondition(deliveredBuilds.suffix(2)==["200","201"] && !deliveredBuilds.contains("202"))
+                failedBuild=nil
+                _ = try await command("deliver_delivery_batch",["gameID":partialGame.id,"batchID":partialQueue.id,"manifest":uploadManifest(partialQueue),"confirmed":true,"warningsAccepted":true]);try await waitDelivery()
+                partialQueue=state.catalog.games.first(where:{$0.id==partialGame.id})!.deliveryBatch!
+                precondition(partialQueue.uploadedCount==4 && partialQueue.uncertainCount==1 && deliveredBuilds.filter{$0=="200"}.count==1 && deliveredBuilds.filter{$0=="201"}.count==1 && deliveredBuilds.suffix(3)==["202","203","204"])
+                let retainedFrozen=try partialQueue.reviews.map{try IPAReviewService.file($0,root:store.directory)}
+                _ = try await command("cleanup_auto");try await waitDelivery()
+                precondition(retainedFrozen.allSatisfy{FileManager.default.fileExists(atPath:$0.path)})
+                let partialIndex=state.catalog.games.firstIndex(where:{$0.id==partialGame.id})!
+                state.catalog.games[partialIndex].deliveryBatch?.operation="delivering"
+                state.catalog.games[partialIndex].deliveryBatch?.reviews[1].deliveryState="delivering"
+                state.catalog.ipaReview=state.catalog.games[partialIndex].deliveryBatch?.reviews[1];try state.persist()
+                let interruptedBatch=StudioState(signer:bridge,storeOverride:store,loadKeychain:false)
+                let restoredPartial=interruptedBatch.catalog.games.first(where:{$0.id==partialGame.id})!.deliveryBatch!
+                precondition(restoredPartial.operation==nil && restoredPartial.reviews[1].deliveryState=="delivery_attention" && restoredPartial.uploadedCount==4 && !interruptedBatch.operationActive)
+                print("PASS: upload failure stops the batch, later explicit confirmation sends only never-attempted items; uncertain/sent Builds never retry, pending frozen files survive cleanup and restart does not resume")
+                let fullGame=try makeDeliveryFixture("Complete batch delivery",300)
+                state.catalog.games.append(fullGame);try state.persist()
+                _ = try await command("prepare_delivery_batch",["gameID":fullGame.id]);try await waitDelivery()
+                let fullQueue=state.catalog.games.first(where:{$0.id==fullGame.id})!.deliveryBatch!
+                failedVerifyBuild="302"
+                _ = try await command("verify_delivery_batch",["gameID":fullGame.id,"batchID":fullQueue.id,"confirmed":true]);try await waitDelivery()
+                let failedFull=state.catalog.games.first(where:{$0.id==fullGame.id})!.deliveryBatch!
+                precondition(failedFull.reviews[2].deliveryState=="verify_failed" && failedFull.deliverable(credentialID:batchCredentials.id).isEmpty)
+                precondition(!verifiedBuilds.contains("303") && !deliveredBuilds.contains("300"))
+                failedVerifyBuild=nil
+                _ = try await command("verify_delivery_batch",["gameID":fullGame.id,"batchID":fullQueue.id,"confirmed":true]);try await waitDelivery()
+                let verifiedFull=state.catalog.games.first(where:{$0.id==fullGame.id})!.deliveryBatch!
+                precondition(verifiedFull.deliverable(credentialID:batchCredentials.id).count==5)
+                _ = try await command("deliver_delivery_batch",["gameID":fullGame.id,"batchID":fullQueue.id,"manifest":uploadManifest(verifiedFull),"confirmed":true,"warningsAccepted":true]);try await waitDelivery()
+                precondition(deliveredBuilds.suffix(5)==["300","301","302","303","304"] && verifiedBuilds.filter{$0=="300"}.count==1 && verifiedBuilds.filter{$0=="302"}.count==2 && verifiedBuilds.suffix(3)==["302","303","304"])
+                precondition(state.catalog.games.filter{$0.id==fullGame.id}.count==1 && state.catalog.games.first(where:{$0.id==fullGame.id})?.deliveryBatch?.uploadedCount==5)
+                print("PASS: fresh five-IPA batch Verifies all five, waits for one separate confirmed manifest, and sends all five in ascending Build order with one game identity")
+                print("Remote workflow: 30 integration groups passed; no real games, Apple uploads, Keychain, login items or user files changed")
                 try? FileManager.default.removeItem(at:fileRoot)
                 exit(0)
             }catch{try? FileManager.default.removeItem(at:fileRoot);fputs("Remote workflow failed: \(error.localizedDescription)\n",stderr);exit(1)}

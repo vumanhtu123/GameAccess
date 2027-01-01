@@ -1,5 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
+let batchDialog=null,lastDeliveryBatchSignature='';
 let current=null,dirty=false,sending=false,polling=false,pollTimer=null,browserKind='input',browserParent='',browserPath='',renameID='',fileItems=[],lastGamesSignature='',reviewInDialogID='',deliverInDialog=null,deleteGameID='';
 const fields=['name','displayName','version','build','identity','entitlements','outputDirectory','outputFileName'];
 const loading=GameAccessLoading;
@@ -11,7 +12,7 @@ let errorKind="";
 function showReloadRequired(){reloadRequired=true;$('reload-notice').hidden=false;}
 $('reload-web').addEventListener('click',()=>location.reload());
 let requestOperation=null,backgroundOperation=null,lastTrigger=null,mutationEpoch=0,connected=false,browserLoading=false,browseSerial=0;
-const staticActions={'check-upload-status':'check_upload_status','apple-save':'apple_connection_save','service-login':'background_login','connection-save':'settings_save','connection-check':'settings_verify','telegram-connect':'telegram_connect','telegram-reconnect':'telegram_reconnect','telegram-auth-submit':'telegram_auth','telegram-disconnect':'telegram_disconnect','cleanup-auto':'cleanup_auto','probe-transporter':'transporter_probe',new:'new',reset:'new',sync:'sync',refresh:'refresh',sign:'sign','save-name':'save_name','confirm-rename':'rename','confirm-delete':'delete','confirm-handoff':'verify_review','confirm-deliver':'deliver_review','telegram-start':'telegram_link','telegram-refresh':'telegram_saved'};
+const staticActions={'batch-prepare':'prepare_delivery_batch','batch-verify':'verify_delivery_batch','batch-deliver':'deliver_delivery_batch','check-upload-status':'check_upload_status','apple-save':'apple_connection_save','service-login':'background_login','connection-save':'settings_save','connection-check':'settings_verify','telegram-connect':'telegram_connect','telegram-reconnect':'telegram_reconnect','telegram-auth-submit':'telegram_auth','telegram-disconnect':'telegram_disconnect','cleanup-auto':'cleanup_auto','probe-transporter':'transporter_probe',new:'new',reset:'new',sync:'sync',refresh:'refresh',sign:'sign','save-name':'save_name','confirm-rename':'rename','confirm-delete':'delete','confirm-handoff':'verify_review','confirm-deliver':'deliver_review','telegram-start':'telegram_link','telegram-refresh':'telegram_saved'};
 for(const [id,action]of Object.entries(staticActions))$(id).dataset.opKey=loading.key(action);
 document.addEventListener('click',event=>{const target=event.target.closest('button');if(target)lastTrigger={element:target,time:Date.now()};},true);
 function textIfChanged(id,text){if($(id).textContent!==text)$(id).textContent=text;}
@@ -32,7 +33,7 @@ function renderLoading(){
   $('sign').disabled=!!(current.busy||current.readingIPA||current.readingProfile||current.refreshingIdentities||current.refreshingProfiles||current.telegram?.working||current.telegram?.downloading);
   $('confirm-rename').disabled=$('confirm-delete').disabled=!!(current.busy||sending);
   if($('handoff-dialog').open)$('confirm-handoff').disabled=!!(sending||!current.review?.canVerify||current.review.id!==reviewInDialogID);
-  if($('deliver-dialog').open)updateDeliverConfirmation();
+  if($('deliver-dialog').open)updateDeliverConfirmation();if($('batch-delivery-dialog').open)updateBatchDeliveryConfirmation();
   $('input-wait').hidden=!current.readingIPA;
   $('form-fields').setAttribute('aria-busy',String(!!(current.readingIPA||current.busy)));
   $('games').setAttribute('aria-busy',String(!!current.busy));
@@ -44,7 +45,7 @@ function renderLoading(){
  }
  for(const op of [backgroundOperation,requestOperation])if(op){for(const e of document.querySelectorAll('button'))if((op.buttonID&&e.id===op.buttonID)||e.dataset.opKey===op.key||e===op.element)busyButton(e,loading.label(op.action,current));}
  if(sending||reloadRequired)for(const e of document.querySelectorAll('button[data-op-key],button[data-browse]'))if(!(reloadRequired&&!sending&&e.dataset.opKey?.startsWith('telegram_pause:')))lockButton(e);
- for(const id of ['cancel-rename','cancel-delete','cancel-handoff','cancel-deliver'])$(id).disabled=sending;
+ for(const id of ['cancel-rename','cancel-delete','cancel-handoff','cancel-deliver','cancel-batch-delivery'])$(id).disabled=sending;
  $('browser-loading').hidden=!browserLoading;
  $('browser-list').setAttribute('aria-busy',String(browserLoading||!!(sending&&$('browser').open)));
  $('browse-path').disabled=browserLoading;
@@ -80,7 +81,7 @@ function tab(id){
  try{sessionStorage.setItem('gameaccess.tab',id);}catch{}
  window.scrollTo({top:0,behavior:'auto'});
 }
-function updateReviewNoticeVisibility(){$('review-notice').hidden=!current?.review?.id||!current?.review?.current||$('review').classList.contains('active');}
+function updateReviewNoticeVisibility(){const batchPending=current?.deliveryBatch?.available&&current.deliveryBatch.uploaded<5;$('review-notice').hidden=(!batchPending&&(!current?.review?.id||!current?.review?.current))||$('review').classList.contains('active');}
 function icon(name){const e=document.createElementNS('http://www.w3.org/2000/svg','svg'),use=document.createElementNS('http://www.w3.org/2000/svg','use');e.setAttribute('class','icon');e.setAttribute('aria-hidden','true');use.setAttribute('href','#icon-'+name);e.append(use);return e;}
 function renderSigningMode(){const inject=$('inject').value==='true';$('injection-options').hidden=!inject;$('sign-only-note').hidden=inject;}
 
@@ -150,7 +151,7 @@ function renderGames(){
   if(days(game)!==null){const d=element('strong',String(days(game)));d.append(element('small','ngày'));remaining.append(d);}else remaining.append(element('strong',game.draft?'Chờ ký':'Chờ đồng bộ','pending-expiry'));
   summary.append(version,remaining);card.append(summary);
   const main=element('div',undefined,'card-main-actions');main.append(button(game.draft?'Tiếp tục tác vụ':'Update IPA',async()=>{await act('edit',{gameID:game.id});dirty=false;tab('signing');},'primary',loading.key('edit',{gameID:game.id})));
-  if(!game.draft&&game.outputPath.toLowerCase().endsWith('.ipa'))main.append(button('Kiểm tra IPA',async()=>{await act('review_ipa',{gameID:game.id});tab('review');},'secondary',loading.key('review_ipa',{gameID:game.id})));else main.classList.add('single');
+  if(game.artifacts?.length===5)main.append(createBatchReviewButton(game));else if(!game.draft&&game.outputPath.toLowerCase().endsWith('.ipa'))main.append(button('Kiểm tra IPA',async()=>{await act('review_ipa',{gameID:game.id});tab('review');},'secondary',loading.key('review_ipa',{gameID:game.id})));else main.classList.add('single');
   card.append(main);
   const actions=element('div',undefined,'card-secondary-actions');
   if(game.managed){const lock=button(game.locked?'Mở game':'Khóa game',()=>act(game.locked?'unlock':'lock',{gameID:game.id}),'text-button',loading.key(game.locked?'unlock':'lock',{gameID:game.id}));lock.disabled=game.locked&&!game.canUnlock;actions.append(lock);}else actions.append(element('span','Chỉ ký IPA','mono'));
@@ -165,6 +166,7 @@ function renderGames(){
   $('games').append(card);
  }
 }
+function createBatchReviewButton(game){return button('Duyệt lô 5 IPA',async()=>{await act('prepare_delivery_batch',{gameID:game.id});tab('review');},'secondary',loading.key('prepare_delivery_batch',{gameID:game.id}));}
 function form(){return Object.fromEntries([['batchCount',Number($('batchCount').value)],...fields.map(id=>[id,$(id).value]),['profile',$('profile').value],['inject',$('inject').value==='true'],['manage',$('manage').checked],['ignorePlugIns',$('ignorePlugIns').checked],['noGetTaskAllow',$('noGetTaskAllow').checked],['files',fileItems]]);}
 async function browse(kind,path=''){
  const serial=++browseSerial;browserKind=kind;browserLoading=true;
@@ -228,9 +230,10 @@ function renderOutcome(r,o){
  issueList($('outcome-errors'),'Chi tiết lỗi đã lưu',o.errors);issueList($('outcome-warnings'),'Cảnh báo đã lưu',o.warnings);issueList($('outcome-context'),'Chẩn đoán đã lọc thông tin nhạy cảm',o.context);
 }
 function renderReview(data,previous){
+ renderDeliveryBatch(data);
  const stage=data.review?.id?(['delivering','delivery_requested','delivery_attention'].includes(data.review.state)?2:data.review.state==='ready'?0:1):-1;
  document.querySelectorAll('[data-review-stage]').forEach((e,i)=>{e.classList.toggle('is-current',i===stage);e.classList.toggle('is-complete',i<stage);e.classList.toggle('is-error',i===stage&&['verify_failed','verify_attention','delivery_attention'].includes(data.review?.state));});
- $('review-dot').hidden=!data.review?.id||data.review.state==='delivery_requested';
+ $('review-dot').hidden=!(data.deliveryBatch?.available&&data.deliveryBatch.uploaded<5)&&(!data.review?.id||data.review.state==='delivery_requested');
 
  const r=data.review||{},exists=!!r.id,o=GameAccessReviewStatus.describe(r);
  $('review-empty').hidden=exists;$('review-content').hidden=!exists;renderOutcome(r,o);
@@ -238,6 +241,7 @@ function renderReview(data,previous){
  if(!exists){lastOutcomeSignature='';if($('handoff-dialog').open)$('handoff-dialog').close();if($('deliver-dialog').open)$('deliver-dialog').close();reviewInDialogID='';deliverInDialog=null;return;}
  $('review-notice').textContent=r.name+' · '+o.title+' · Xem chi tiết →';
  $('review-notice').className='review-notice wide '+o.tone;
+ if(data.deliveryBatch?.available&&data.deliveryBatch.uploaded<5){$('review-notice').textContent=data.deliveryBatch.name+' · Lô 5 IPA · CLI đã gửi '+data.deliveryBatch.uploaded+'/5 · Duyệt các bản còn lại';$('review-notice').className='review-notice wide warning';}
  $('review-badge').textContent=({ready:'Sẵn sàng',verifying:'Đang Verify',verified:(r.verification?.warnings?.length?'Có cảnh báo':'Đã Verify'),verify_failed:'Verify lỗi',verify_attention:'Verify gián đoạn',delivering:'Đang gửi',delivery_requested:'Đã gửi',delivery_attention:'Upload cần kiểm tra'})[r.state]||o.title;$('review-badge').className='badge '+o.tone;
  $('review-message').dataset.level=o.tone;
  const values={name:r.name,version:r.version,build:r.build,bundle:r.bundleID,file:r.fileName,size:(r.bytes/1048576).toLocaleString('vi-VN',{maximumFractionDigits:1})+' MB',date:date(r.reviewedAt),message:!r.current?'Bản build đã thay đổi hoặc game không còn hiệu lực. Hãy kiểm tra lại IPA từ history.':'Bước hiện tại: '+o.stage+' · '+o.title};
@@ -246,19 +250,58 @@ function renderReview(data,previous){
  $('automation-status').textContent=data.transporter.controlReady?'Sẵn sàng chạy CLI ở nền. Kết quả lỗi/cảnh báo hiện tại đây; upload cần xác nhận riêng.':'Lưu kết nối Apple trong Cài đặt và kiểm tra Transporter CLI trước khi Verify.';
  const v=r.verification||{};$('verify-result').hidden=!v.id;$('verify-summary').textContent=o.stage==='Upload'&&o.tone==='error'?'Verify trước đó đã qua; lỗi hiện tại nằm ở Upload, chưa xác nhận hoàn tất.':v.summary||'';
  issueList($('verify-errors'),'Lỗi · Chặn gửi',v.errors);issueList($('verify-warnings'),'Cảnh báo · Cần đọc trước khi gửi',v.warnings);
- $('handoff').hidden=['delivery_requested','delivery_attention'].includes(r.state);$('handoff').classList.toggle('primary',!r.canDeliver);$('handoff').classList.toggle('secondary',!!r.canDeliver);
+ $('handoff').hidden=!!data.deliveryBatch?.available||['delivery_requested','delivery_attention'].includes(r.state);$('handoff').classList.toggle('primary',!r.canDeliver);$('handoff').classList.toggle('secondary',!!r.canDeliver);
  const needsConnection=!data.transporter?.controlReady&&!data.busy;
  $('review-requirement').hidden=$('review-settings-shortcut').hidden=!needsConnection;
  if(needsConnection)$('review-requirement').textContent=data.transporter?.loadingConnection?'Mac đang đọc Keychain. Cho phép trên Mac nếu macOS yêu cầu.':!data.transporter?.installed?'Cần cài Xcode và Transporter trên Mac để tiếp tục.':'Lưu kết nối Apple trong Cài đặt để Verify IPA.';
  $('handoff').disabled=!r.canVerify;$('handoff').textContent=r.state==='verifying'?'Apple đang xác minh…':v.id?'Xác minh lại bằng CLI…':'Xác minh bằng CLI…';
  $('check-upload-status').hidden=!r.deliveryReport?.deliveryID;$('check-upload-status').disabled=!!data.busy;
- $('deliver').hidden=!r.canDeliver;$('deliver').disabled=!r.canDeliver;
+ $('deliver').hidden=!!data.deliveryBatch?.available||!r.canDeliver;$('deliver').disabled=!r.canDeliver;
  $('review-delete').hidden=!data.games.some(g=>g.id===r.gameID);$('review-delete').disabled=data.busy;
  if($('handoff-dialog').open&&(!r.canVerify||r.id!==reviewInDialogID)){$('confirm-handoff').disabled=true;$('handoff-dialog-error').textContent='Trạng thái đã thay đổi. Đóng hộp này và kiểm tra lại.';}
  if($('deliver-dialog').open)updateDeliverConfirmation();
  if(previous&&previous.review?.id!==r.id&&r.state==='ready')tab('review');
 }
-$('review-notice').addEventListener('click',()=>{tab('review');$('review-outcome').scrollIntoView({block:'start',behavior:'smooth'});});
+function batchManifest(batch){return (batch.items||[]).filter(i=>i.canDeliver).map(i=>({reviewID:i.id,verificationID:i.verificationID,sha256:i.sha256}));}
+function batchState(item){if(item.needsVerify&&item.state==='verified')return 'Cần Verify lại';return ({unprepared:'Chờ duyệt',ready:'Chờ Verify',verifying:'Đang Verify',verified:'Đã Verify',verify_failed:'Verify lỗi',verify_attention:'Verify cần kiểm tra',delivering:'Đang gửi',delivery_requested:'CLI đã báo gửi · Bỏ qua',delivery_attention:'Upload chưa rõ · Không gửi lại'})[item.state]||item.state;}
+function renderDeliveryBatch(data){
+ const b=data.deliveryBatch||{};$('delivery-batch').hidden=!b.available;
+ if(!b.available){if($('batch-delivery-dialog').open)updateBatchDeliveryConfirmation();return;}
+ $('delivery-batch-title').textContent=b.name+' · Lô 5 IPA';$('delivery-batch-count').textContent=b.uploaded+'/5 CLI đã gửi';
+ $('delivery-batch-status').textContent=b.operation==='verifying'?'Mac đang Verify tuần tự các Build chưa gửi…':b.operation==='delivering'?'Mac đang gửi tuần tự các Build đã xác nhận…':!b.prepared?'Duyệt đủ 5 file trước khi Verify. Kết quả bản đã gửi được giữ lại.':b.uploaded===5?'Cả 5 IPA được CLI báo gửi. Apple còn xử lý; không upload lại.':(b.uncertain?b.uncertain+' bản cần đối chiếu trên Apple và không được tự gửi lại. ':'')+(b.canDeliver?'Có '+b.deliverCount+' IPA đã Verify, chờ bạn xác nhận gửi.':b.verifyCount?'Còn '+b.verifyCount+' IPA cần Verify trước khi gửi.':'Xem kết quả từng Build bên dưới.');
+ const uploaded=(b.items||[]).filter(i=>i.state==='delivery_requested');if(!b.prepared&&data.review?.gameID===b.gameID&&data.review?.state==='delivery_requested')uploaded.push(data.review);const numbers=uploaded.filter(i=>/^[0-9]{1,18}$/.test(i.build)).map(i=>BigInt(i.build));const highest=numbers.reduce((a,n)=>a>n?a:n,0n);const older=(b.items||[]).some(i=>i.state!=='delivery_requested'&&/^[0-9]{1,18}$/.test(i.build)&&BigInt(i.build)<highest);$('delivery-batch-order-warning').hidden=!older;$('delivery-batch-order-warning').textContent=older?'Build '+highest+' đã được CLI báo gửi trước. Apple có thể từ chối các Build thấp hơn còn lại; nếu Build này đã có trên App Store Connect, hãy ký lô mới từ Build '+(highest+1n)+'. Không tự gửi lại bản đã gửi.':'';
+ $('batch-prepare').hidden=!!b.prepared;$('batch-prepare').disabled=!b.canPrepare||sending;
+ $('batch-verify').hidden=!b.prepared||!b.verifyCount;$('batch-verify').disabled=!b.canVerify||sending;$('batch-verify').textContent='Verify '+(b.verifyCount||0)+' IPA cần kiểm tra…';
+ $('batch-deliver').hidden=!b.canDeliver;$('batch-deliver').disabled=!b.canDeliver||sending;$('batch-deliver').textContent='Xem và xác nhận gửi '+(b.deliverCount||0)+' IPA…';
+ const signature=JSON.stringify([b.items,b.prepared,data.busy]);
+ if(signature!==lastDeliveryBatchSignature){lastDeliveryBatchSignature=signature;const open=new Set([...$('delivery-batch-items').querySelectorAll('details[open]')].map(x=>x.dataset.review));$('delivery-batch-items').replaceChildren();
+  for(const item of b.items||[]){const row=element('div',undefined,'delivery-batch-item');const heading=element('div',undefined,'delivery-batch-heading');heading.append(element('strong','Build '+item.build),element('span',batchState(item),'badge'));row.append(heading,element('p','Version '+item.version+(item.fileName?' · '+item.fileName:''),'hint'));
+   if(item.id){const detail=element('details',undefined,'disclosure');detail.dataset.review=item.id;detail.open=open.has(item.id);detail.append(element('summary','Kết quả và thông tin IPA'),element('p',item.message,'hint'));const errors=element('div'),warnings=element('div');issueList(errors,'Lỗi',item.errors);issueList(warnings,'Cảnh báo',item.warnings);detail.append(errors,warnings);const select=button('Xem Build '+item.build,()=>act('select_delivery_review',{gameID:b.gameID,batchID:b.id,reviewID:item.id}),'secondary');select.disabled=!item.canSelect||data.busy;detail.append(select);row.append(detail);}
+   $('delivery-batch-items').append(row);
+  }
+ }
+ if($('batch-delivery-dialog').open)updateBatchDeliveryConfirmation();
+}
+function updateBatchDeliveryConfirmation(){
+ const b=current?.deliveryBatch,d=batchDialog;
+ const valid=!!(b?.prepared&&d&&b.id===d.batchID&&b.gameID===d.gameID&&(d.mode==='verify'?b.canVerify:b.canDeliver&&JSON.stringify(batchManifest(b))===JSON.stringify(d.manifest)));
+ $('confirm-batch-delivery').disabled=!!(sending||!valid||(d?.hasWarnings&&!$('batch-accept-warnings').checked));
+ if(!valid)$('batch-dialog-error').textContent='Lô IPA hoặc kết quả Verify đã thay đổi. Đóng hộp này rồi kiểm tra lại.';
+}
+function openBatchDelivery(mode){
+ const b=current?.deliveryBatch;if(!b?.prepared||!(mode==='verify'?b.canVerify:b.canDeliver))return;
+ const manifest=mode==='upload'?batchManifest(b):[];const selected=mode==='upload'?b.items.filter(i=>manifest.some(m=>m.reviewID===i.id)):b.items.filter(i=>i.needsVerify);
+ batchDialog={mode,batchID:b.id,gameID:b.gameID,manifest,hasWarnings:mode==='upload'&&selected.some(i=>i.warnings?.length)};
+ $('batch-dialog-title').textContent=mode==='verify'?'Xác nhận Verify '+selected.length+' IPA':'Xác nhận gửi '+selected.length+' IPA';
+ $('batch-dialog-summary').textContent=b.name+' · '+b.uploaded+'/5 bản đã được CLI báo gửi, không gửi lại.\n'+selected.map(i=>'Version '+i.version+' · Build '+i.build+'\n'+i.fileName+'\nBundle ID: '+i.bundleID+'\nSHA-256: '+i.sha256).join('\n\n')+(mode==='upload'?'\n\nMac sẽ gửi tuần tự đúng danh sách trên. Gặp lỗi sẽ dừng, không tự retry.':'\n\nChỉ Verify, chưa upload. Sau khi xem kết quả cần xác nhận gửi riêng.');
+ $('batch-dialog-warnings').replaceChildren();for(const item of selected){const warnings=element('div');issueList(warnings,'Build '+item.build+' · Cảnh báo',item.warnings);$('batch-dialog-warnings').append(warnings);}
+ $('batch-warning-label').hidden=!batchDialog.hasWarnings;$('batch-accept-warnings').checked=false;$('batch-dialog-error').textContent='';$('confirm-batch-delivery').textContent=mode==='verify'?'Bắt đầu Verify lô':'Xác nhận upload '+selected.length+' IPA';updateBatchDeliveryConfirmation();$('batch-delivery-dialog').showModal();
+}
+$('batch-prepare').addEventListener('click',()=>act('prepare_delivery_batch',{gameID:current.deliveryBatch.gameID}).catch(showError));
+$('batch-verify').addEventListener('click',()=>openBatchDelivery('verify'));$('batch-deliver').addEventListener('click',()=>openBatchDelivery('upload'));
+$('batch-accept-warnings').addEventListener('change',updateBatchDeliveryConfirmation);$('cancel-batch-delivery').addEventListener('click',()=>{if(!sending)$('batch-delivery-dialog').close();});
+$('confirm-batch-delivery').addEventListener('click',async()=>{const d=batchDialog;if(!d||$('confirm-batch-delivery').disabled)return;try{await act(d.mode==='verify'?'verify_delivery_batch':'deliver_delivery_batch',{gameID:d.gameID,batchID:d.batchID,manifest:d.manifest,confirmed:true,warningsAccepted:$('batch-accept-warnings').checked});$('batch-delivery-dialog').close();toast(d.mode==='verify'?'Mac đang Verify các IPA chưa gửi.':'Mac đang gửi tuần tự các IPA vừa xác nhận.');}catch(error){$('batch-dialog-error').textContent=error.message;}});
+$('review-notice').addEventListener('click',()=>{tab('review');$(current?.deliveryBatch?.available?'delivery-batch':'review-outcome').scrollIntoView({block:'start',behavior:'smooth'});});
 $('handoff').addEventListener('click',()=>{
  const r=current?.review;if(!r?.canVerify)return;
  reviewInDialogID=r.id;$('handoff-summary').textContent=reviewSummary(r);

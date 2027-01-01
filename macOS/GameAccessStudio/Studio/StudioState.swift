@@ -43,6 +43,8 @@ import UniformTypeIdentifiers
     var verifyWebSetup:(BackendSetupInput)async throws->APIClient = {try await $0.verifiedClient()}
     var signingGameKey:(String,Bool)throws->String = {try Secrets.gameKey($0,create:$1)}
     var writeWebAdminSecret:(String)throws->Void = {try Secrets.write("api.admin",$0)}
+    @Published var batchWorking=false
+    var operationActive:Bool {busy || batchWorking}
     @Published var busy = false
     @Published var status = "Sẵn sàng"
     @Published var logs: [String] = []
@@ -100,6 +102,28 @@ import UniformTypeIdentifiers
             var next=catalog;next.ipaReview=recovered
             do{try store.save(next);catalog=next}catch{self.error="Chưa lưu được kết quả đọc lại upload: \(error.localizedDescription)"}
         }
+        if !loadFailed {
+            var next=catalog,changed=false
+            for index in next.games.indices {
+                guard var batch=next.games[index].deliveryBatch else{continue}
+                if batch.operation != nil {batch.operation=nil;changed=true}
+                for j in batch.reviews.indices {
+                    var review=batch.reviews[j]
+                    if let recovered=TransporterCLI.reconcileAcknowledgedUpload(review) {review=recovered;changed=true}
+                    if ["verifying","delivering"].contains(review.deliveryState) {
+                        let delivering=review.deliveryState=="delivering"
+                        review.deliveryState=delivering ? "delivery_attention":"verify_attention"
+                        review.deliveryMessage="Lô trước bị gián đoạn. Không tự Verify hoặc upload lại."
+                        if !delivering {review.verification?.state="attention"}
+                        changed=true
+                    }
+                    batch.reviews[j]=review
+                    if next.ipaReview?.id==review.id {next.ipaReview=review}
+                }
+                next.games[index].deliveryBatch=batch
+            }
+            if changed {do{try store.save(next);catalog=next}catch{self.error=error.localizedDescription}}
+        }
         if catalog.signingBatch?.state=="running",!loadFailed {
             catalog.signingBatch?.state="interrupted"
             catalog.signingBatch?.message="Lô ký bị gián đoạn. Các IPA hoàn tất vẫn được giữ; không tự ký lại."
@@ -130,7 +154,7 @@ import UniformTypeIdentifiers
         if writeLog {SessionLog.append(line)}
         status=line;logs.append(line);if logs.count>120 { logs.removeFirst(logs.count-120) }
     }
-    var maintenanceBlocked:Bool {busy || readingIPA || readingProfile || restoringDraft || telegram.blocksCleanup}
+    var maintenanceBlocked:Bool {operationActive || readingIPA || readingProfile || restoringDraft || telegram.blocksCleanup}
     private var cleanupPaths:Set<String> {
         var paths=catalog.games.filter{!$0.deleted && !$0.isExpired}.map(\.outputPath)
         paths += catalog.games.filter{!$0.deleted && !$0.isExpired}.flatMap{($0.signedArtifacts ?? []).map(\.outputPath)}
@@ -145,6 +169,10 @@ import UniformTypeIdentifiers
         if let review=catalog.ipaReview {
             let folder=(try? IPAReviewService.directory(store.directory,id:review.id)) ?? store.directory.appendingPathComponent("Transporter Reviews")
             directories.append(folder.path)
+        }
+        for game in catalog.games {
+            guard let batch=game.deliveryBatch,batch.matches(game),batch.uploadedCount<5 else{continue}
+            directories += batch.reviews.compactMap{try? IPAReviewService.directory(store.directory,id:$0.id).path}
         }
         return directories.filter{!$0.isEmpty}.map{URL(fileURLWithPath:$0).resolvingSymlinksInPath().path}
     }
@@ -607,7 +635,7 @@ import UniformTypeIdentifiers
                 }
                 if requestedBuilds.count>1 {
                     catalog.signingBatch?.state="completed"
-                    catalog.signingBatch?.message="Hoàn tất 5/5 IPA. Chọn từng Build để duyệt; chưa Verify hoặc upload."
+                    catalog.signingBatch?.message="Hoàn tất 5/5 IPA. Chuẩn bị duyệt và Verify cả lô trước khi xác nhận upload."
                     try persist()
                 }
                 // Metadata/output/history are committed. Release this job's
@@ -620,7 +648,7 @@ import UniformTypeIdentifiers
                 }catch {append("Chưa dọn hết thư mục tạm của lượt ký: \(error.localizedDescription)")}
                 if !standalone {
                     append("IPA đã ký. Đang đọc lại Version, Build và Bundle ID để duyệt trước upload…")
-                    do {try await prepareReview(game)}catch{self.error="IPA đã ký và lưu, nhưng chưa chuẩn bị được bước upload: \(error.localizedDescription)"}
+                    do {if requestedBuilds.count==5 {try await prepareDeliveryBatch(game)}else{try await prepareReview(game)}}catch{self.error="IPA đã ký và lưu, nhưng chưa chuẩn bị được bước upload: \(error.localizedDescription)"}
                 } else {append("Hoàn tất ký extension. Transporter chỉ nhận IPA của app chính.")}
                 section="games"
             } catch {
@@ -635,19 +663,28 @@ import UniformTypeIdentifiers
     // Retire the old confirmation atomically before changing signing sessions.
     // Keep its frozen file: Transporter may still reference it. Never change games/keys.
     @discardableResult private func clearReviewForNewSession()->Bool {
-        guard catalog.ipaReview != nil else{return true}
+        guard catalog.ipaReview != nil || catalog.deliveryBatchGameID != nil else{return true}
         do {
             guard !loadFailed else{throw StudioError("Dữ liệu chưa đọc được; không mở phiên ký mới.")}
-            var next=catalog;next.ipaReview=nil
+            var next=catalog;next.ipaReview=nil;next.deliveryBatchGameID=nil
             try store.save(next);catalog=next;return true
         }catch{self.error=error.localizedDescription;return false}
     }
     private func saveReview(_ ticket:IPAReview) throws {
         guard !loadFailed else{throw StudioError("Dữ liệu chưa đọc được; không ghi đè catalog.")}
-        var next=catalog;next.ipaReview=ticket
+        var next=catalog;next.ipaReview=ticket;next.deliveryBatchGameID=ticket.gameID
+        if let i=next.games.firstIndex(where:{$0.id==ticket.gameID}),let j=next.games[i].deliveryBatch?.reviews.firstIndex(where:{$0.id==ticket.id}) {
+            next.games[i].deliveryBatch?.reviews[j]=ticket
+        }
         try store.save(next);catalog=next
     }
     private func prepareReview(_ game:StudioGame,artifact:SignedArtifact?=nil) async throws {
+        if let batch=game.deliveryBatch,batch.matches(game),let retained=batch.reviews.first(where:{$0.buildID==(artifact?.id ?? game.pendingBuild?.id ?? game.releaseID ?? "")}) {
+            try saveReview(retained);append("Đã mở kết quả đã lưu của Build \(retained.build); không tạo lượt gửi mới.");return
+        }
+        if let retained=catalog.ipaReview,retained.matches(game),retained.buildID==(artifact?.id ?? game.pendingBuild?.id ?? game.releaseID ?? ""),retained.hasDeliveryAttempt {
+            try saveReview(retained);return
+        }
         let root=store.directory
         let ticket=try await Task.detached{try IPAReviewService.prepare(game,root:root,artifact:artifact)}.value
         guard let current=catalog.games.first(where:{$0.id==game.id}),ticket.matches(current) else{throw StudioError("Bản build đã thay đổi trong lúc kiểm tra. Hãy kiểm tra lại IPA.")}
@@ -656,14 +693,150 @@ import UniformTypeIdentifiers
     }
     func reviewIPA(_ game:StudioGame,artifactID:String?=nil) {
         guard !busy,!readingIPA else{return}
+        if game.signedArtifacts?.count==5 {
+            busy=true;error=nil
+            Task {
+                defer{busy=false}
+                do {
+                    try await prepareDeliveryBatch(game)
+                    if let artifactID=artifactID,let ticket=catalog.games.first(where:{$0.id==game.id})?.deliveryBatch?.reviews.first(where:{$0.buildID==artifactID}) {try saveReview(ticket)}
+                }catch{self.error=error.localizedDescription;append("Chưa duyệt được lô: \(error.localizedDescription)")}
+            }
+            return
+        }
         let artifact=game.signedArtifacts?.first(where:{$0.id==artifactID})
         if artifactID != nil && artifact==nil {error="Không tìm thấy Build trong lô ký của game.";return}
-        guard clearReviewForNewSession() else{return}
         busy=true;error=nil
         Task {
             defer{busy=false}
             append("Đang kiểm tra IPA đã ký và chuẩn bị bản gửi Transporter…")
             do {try await prepareReview(game,artifact:artifact)}catch{self.error=error.localizedDescription;append("Chưa chuẩn bị được bước upload: \(error.localizedDescription)")}
+        }
+    }
+    private func deliveryGame(_ gameID:String,batchID:String?=nil)throws->StudioGame {
+        guard let game=catalog.games.first(where:{$0.id==gameID}),!game.deleted,!game.isExpired,
+              let batch=game.deliveryBatch,batch.matches(game),batchID==nil || batch.id==batchID else{throw StudioError("Lô IPA đã thay đổi. Mở lại lô trong history.")}
+        return game
+    }
+    private func saveDeliveryOperation(gameID:String,operation:String?)throws {
+        var next=catalog
+        guard let index=next.games.firstIndex(where:{$0.id==gameID}),next.games[index].deliveryBatch != nil else{throw StudioError("Không còn lô IPA.")}
+        next.games[index].deliveryBatch?.operation=operation
+        next.deliveryBatchGameID=gameID
+        try store.save(next);catalog=next
+    }
+    private func prepareDeliveryBatch(_ original:StudioGame) async throws {
+        guard let game=catalog.games.first(where:{$0.id==original.id}),!game.deleted,!game.isExpired,
+              let artifacts=game.signedArtifacts,artifacts.count==5,Set(artifacts.map(\.id)).count==5 else{throw StudioError("Cần đủ 5 IPA đã ký thành công để duyệt lô.")}
+        if let batch=game.deliveryBatch,batch.matches(game) {
+            var next=catalog;next.deliveryBatchGameID=game.id
+            if let last=batch.reviews.last {next.ipaReview=last}
+            try store.save(next);catalog=next;append("Đã mở lô 5 IPA đã lưu; giữ nguyên kết quả Verify/Upload.");return
+        }
+        let retained=catalog.ipaReview.flatMap{ticket in ticket.gameID==game.id && ticket.matches(game) ? ticket:nil}
+        let root=store.directory
+        let needed=artifacts.filter{$0.id != retained?.buildID}
+        try await Task.detached {
+            var total:UInt64=0,expanded:UInt64=0
+            for artifact in needed {
+                let source=URL(fileURLWithPath:artifact.outputPath)
+                let size=(try FileManager.default.attributesOfItem(atPath:source.path)[.size] as? NSNumber)?.uint64Value ?? 0
+                let (sum,overflow)=total.addingReportingOverflow(size)
+                guard !overflow else{throw StudioError("Lô IPA vượt giới hạn dung lượng.")};total=sum
+                expanded=max(expanded,try ZIPGuard.inspect(source).expandedBytes)
+            }
+            let (required,overflow)=total.addingReportingOverflow(expanded)
+            guard !overflow else{throw StudioError("Lô IPA vượt giới hạn dung lượng.")}
+            try DiskSpace.require(bytes:required,at:root)
+        }.value
+        var reviews:[IPAReview]=[],created:[String]=[],committed=false
+        defer{if !committed {for id in created {if let folder=try? IPAReviewService.directory(root,id:id) {try? FileManager.default.removeItem(at:folder)}}}}
+        for (index,artifact) in artifacts.enumerated() {
+            if let old=retained,old.buildID==artifact.id {reviews.append(old);continue}
+            append("Duyệt lô \(index+1)/5 · Build \(artifact.build)…")
+            let ticket=try await Task.detached{try IPAReviewService.prepare(game,root:root,artifact:artifact)}.value
+            created.append(ticket.id);reviews.append(ticket)
+        }
+        let batch=IPADeliveryBatch(gameID:game.id,artifactIDs:artifacts.map(\.id),reviews:reviews)
+        guard let current=catalog.games.first(where:{$0.id==game.id}),batch.matches(current) else{throw StudioError("Game thay đổi trong lúc duyệt lô. Chưa Verify hoặc upload.")}
+        var next=catalog
+        guard let index=next.games.firstIndex(where:{$0.id==game.id}) else{throw StudioError("Không còn game.")}
+        next.games[index].deliveryBatch=batch;next.deliveryBatchGameID=game.id;next.ipaReview=reviews.last
+        try store.save(next);catalog=next;committed=true
+        append("Đã duyệt đủ 5 IPA · \(batch.uploadedCount) bản đã được CLI báo gửi. Verify các bản còn lại trước khi xác nhận upload lô.")
+    }
+    func reviewDeliveryBatch(_ game:StudioGame) {
+        guard !operationActive,!readingIPA else{return}
+        busy=true;error=nil
+        Task {
+            defer{busy=false}
+            do{try await prepareDeliveryBatch(game)}catch{self.error=error.localizedDescription;append("Chưa duyệt được lô: \(error.localizedDescription)")}
+        }
+    }
+    func selectDeliveryReview(gameID:String,batchID:String,reviewID:String)throws {
+        guard !operationActive,!readingIPA else{throw StudioError("Chờ lô đang chạy hoàn tất.")}
+        let game=try deliveryGame(gameID,batchID:batchID)
+        guard let ticket=game.deliveryBatch?.reviews.first(where:{$0.id==reviewID}) else{throw StudioError("Không tìm thấy Build trong lô.")}
+        try saveReview(ticket)
+    }
+    func verifyDeliveryBatch(gameID:String,batchID:String,confirmed:Bool)throws {
+        guard confirmed else{throw StudioError("Xác nhận Verify các IPA trong lô trước.")}
+        guard !operationActive,!readingIPA,!loadingAppleConnection,let credentials=appleCredentials else{throw StudioError("Chờ tác vụ hoặc kết nối Apple sẵn sàng.")}
+        let game=try deliveryGame(gameID,batchID:batchID)
+        guard let batch=game.deliveryBatch else{throw StudioError("Không có lô IPA.")}
+        let pending=batch.needsVerification(credentialID:credentials.id)
+        guard !pending.isEmpty,pending.allSatisfy({["ready","verify_failed","verify_attention","verified","in_transporter"].contains($0.deliveryState)}) else{throw StudioError("Không có bản chưa gửi cần Verify.")}
+        try transporterPreflight();try saveDeliveryOperation(gameID:gameID,operation:"verifying")
+        batchWorking=true;error=nil
+        Task {
+            let activity=ProcessInfo.processInfo.beginActivity(options:[.userInitiated,.idleSystemSleepDisabled],reason:"GameAccess Verify lô IPA")
+            defer{ProcessInfo.processInfo.endActivity(activity);try? saveDeliveryOperation(gameID:gameID,operation:nil);batchWorking=false}
+            do {
+                for (index,item) in pending.enumerated() {
+                    let current=try deliveryGame(gameID,batchID:batchID)
+                    guard let ticket=current.deliveryBatch?.reviews.first(where:{$0.id==item.id}),!ticket.hasDeliveryAttempt else{throw StudioError("Build đã có lượt gửi; không Verify hoặc gửi lại.")}
+                    append("Verify lô \(index+1)/\(pending.count) · Build \(ticket.build)…")
+                    try saveReview(ticket);try verifyReviewedIPA(id:ticket.id,confirmed:true)
+                    while busy {try await Task.sleep(nanoseconds:50_000_000)}
+                    let updated=try deliveryGame(gameID,batchID:batchID)
+                    guard updated.deliveryBatch?.reviews.first(where:{$0.id==ticket.id})?.verifiedForDelivery(credentialID:credentials.id)==true else{throw StudioError("Build \(ticket.build) Verify chưa đạt. Đã dừng lô; xem lỗi/cảnh báo của Build này.")}
+                }
+                append("Verify lô hoàn tất. Đọc cảnh báo từng Build rồi xác nhận upload các bản chưa gửi.")
+            }catch{self.error=error.localizedDescription;append("Đã dừng Verify lô: \(error.localizedDescription)")}
+        }
+    }
+    func deliverDeliveryBatch(gameID:String,batchID:String,manifest:[[String:Any]],confirmed:Bool,warningsAccepted:Bool)throws {
+        guard confirmed else{throw StudioError("Chỉ upload lô sau khi bạn xác nhận danh sách IPA.")}
+        guard !operationActive,!readingIPA,!loadingAppleConnection,let credentials=appleCredentials else{throw StudioError("Chờ tác vụ hoặc kết nối Apple sẵn sàng.")}
+        let game=try deliveryGame(gameID,batchID:batchID)
+        guard let batch=game.deliveryBatch else{throw StudioError("Không có lô IPA.")}
+        let pending=batch.deliverable(credentialID:credentials.id)
+        guard !pending.isEmpty,manifest.count==pending.count else{throw StudioError("Cần Verify đủ các bản chưa gửi và xác nhận toàn bộ danh sách hiện tại.")}
+        for (item,entry) in zip(pending,manifest) {
+            guard entry["reviewID"] as? String==item.id,entry["verificationID"] as? String==item.verification?.id,
+                  entry["sha256"] as? String==item.sha256 else{throw StudioError("Danh sách, hash hoặc kết quả Verify của lô đã thay đổi. Xác nhận lại.")}
+        }
+        guard warningsAccepted || pending.allSatisfy({$0.verification?.warnings.isEmpty==true}) else{throw StudioError("Đọc và chấp nhận cảnh báo của tất cả Build trước khi gửi.")}
+        try transporterPreflight();try saveDeliveryOperation(gameID:gameID,operation:"delivering")
+        batchWorking=true;error=nil
+        Task {
+            let activity=ProcessInfo.processInfo.beginActivity(options:[.userInitiated,.idleSystemSleepDisabled],reason:"GameAccess upload lô IPA")
+            defer{ProcessInfo.processInfo.endActivity(activity);try? saveDeliveryOperation(gameID:gameID,operation:nil);batchWorking=false}
+            do {
+                for (index,item) in pending.enumerated() {
+                    let current=try deliveryGame(gameID,batchID:batchID)
+                    guard appleCredentials?.id==credentials.id,let ticket=current.deliveryBatch?.reviews.first(where:{$0.id==item.id}),
+                          !ticket.hasDeliveryAttempt,ticket.verifiedForDelivery(credentialID:credentials.id),ticket.verification?.id==item.verification?.id,ticket.sha256==item.sha256 else{throw StudioError("IPA/kết nối Apple đã thay đổi hoặc đã có lượt gửi. Đã dừng để tránh gửi trùng.")}
+                    append("Upload lô \(index+1)/\(pending.count) · Build \(ticket.build)…")
+                    try saveReview(ticket)
+                    try deliverReviewedIPA(id:ticket.id,verificationID:item.verification?.id ?? "",sha256:item.sha256,confirmed:true,warningsAccepted:warningsAccepted)
+                    while busy {try await Task.sleep(nanoseconds:50_000_000)}
+                    let updated=try deliveryGame(gameID,batchID:batchID)
+                    guard updated.deliveryBatch?.reviews.first(where:{$0.id==ticket.id})?.deliveryState=="delivery_requested" else{throw StudioError("Build \(ticket.build) upload chưa xác nhận hoàn tất. Đã dừng; không tự gửi lại Build này.")}
+                }
+                let updated=try deliveryGame(gameID,batchID:batchID)
+                append("Lô đã có \(updated.deliveryBatch?.uploadedCount ?? 0)/5 IPA được CLI báo gửi. Apple còn xử lý build; không tự upload lại.")
+            }catch{self.error=error.localizedDescription;append("Đã dừng upload lô: \(error.localizedDescription)")}
         }
     }
     func chooseTransporterCapture() {
@@ -796,6 +969,7 @@ import UniformTypeIdentifiers
         guard catalog.games[index].name != name else {return}
         var next=catalog
         next.games[index].name=name
+        if next.games[index].deliveryBatch != nil {for j in next.games[index].deliveryBatch!.reviews.indices {next.games[index].deliveryBatch?.reviews[j].gameName=name}}
         if next.ipaReview?.gameID==id {next.ipaReview?.gameName=name}
         // Save first so a write failure leaves the current history untouched.
         try store.save(next)
