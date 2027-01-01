@@ -19,3 +19,11 @@ Các khóa trong `api/scripts/preview.mjs` và kiểm thử là fixture công kh
 Client chạy trên thiết bị do người dùng kiểm soát; kiểm tra quyền bằng giao diện không thay thế kiểm soát phía máy chủ game đối với dữ liệu/phiên có giá trị. Ví dụ timed-exit dùng đồng hồ và vùng dữ liệu local, không phải cơ chế cấp quyền chống can thiệp.
 
 Không đưa thông tin truy cập thật vào issue công khai. Nếu một secret bị commit nhầm, cần thu hồi/luân chuyển credential tương ứng; chỉ xóa khỏi file hiện tại không xóa nó khỏi lịch sử Git.
+
+## Dịch vụ Mac và web Tailscale
+
+- Lưu khóa admin/game, kết nối Apple và Telegram trong Keychain; không đặt trong JavaScript hoặc catalog. Database phiên TDLib cũng là dữ liệu riêng tư dù không chứa trong Git.
+- Không commit `catalog.json`, `signing-draft.json`, `downloads.json`, `identity.json`, `GameAccess.plist` đã sinh, chứng chỉ ký Mac, app-specific password hoặc file log/trace thật. Các test dùng placeholder/fixture công khai.
+- Dùng tailnet tin cậy cho web điều khiển không đăng nhập; không công khai cổng 8793. API quản trị cloud vẫn yêu cầu bearer key và Origin/CSRF cho ghi dữ liệu.
+- Giữ nguyên identity Mac khi cập nhật. Không hạ bảo vệ Keychain, tắt Gatekeeper hoặc đổi tin cậy HTTPS để tránh hộp thoại.
+- CI/source test không tự upload IPA. Kết quả Verify phải gắn đúng IPA/hash/tài khoản và được xác nhận riêng trước khi gửi Apple.

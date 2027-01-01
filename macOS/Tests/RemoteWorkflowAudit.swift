@@ -1,0 +1,535 @@
+#if STUDIO_TEST
+import Foundation
+import AppKit
+
+// Test failures exit normally instead of triggering macOS Crash Reporter.
+private func precondition(_ value:@autoclosure()->Bool,_ message:@autoclosure()->String="",file:StaticString=#fileID,line:UInt=#line) {
+    if !value(){fputs("TEST FAILED: \(file):\(line) \(message())\n",stderr);exit(1)}
+}
+private func fatalError(_ message:String,file:StaticString=#fileID,line:UInt=#line)->Never {
+    fputs("TEST FAILED: \(file):\(line) \(message)\n",stderr);exit(1)
+}
+
+private func auditTransporterCLI(directory:URL) throws {
+    let credentials=try TransporterCredentials.validated(username:"test@example.invalid",password:"private-fixture-password",provider:"FixtureTeam")
+    let verify=TransporterCLI.arguments(mode:.verify,credentials:credentials)
+    let upload=TransporterCLI.arguments(mode:.upload,credentials:credentials)
+    precondition(verify.first=="--validate-app" && !verify.contains("-m") && !verify.contains("-assetFile") && !verify.joined().contains(".itmsp") && !verify.joined().contains("upload") && upload.first=="--upload-package" && upload.contains("Aspera") && upload.contains("--throttle") && upload.contains("./input.ipa"))
+    do{_=try TransporterCredentials.validated(username:"bad$(id)@example.invalid",password:"fixture",provider:"");fatalError("shell metacharacters accepted")}catch{}
+    precondition(!verify.joined().contains(credentials.password) && verify.contains("@env:GAMEACCESS_TRANSPORTER_PASSWORD") && !verify.contains("-disableAssetVerification"))
+    var modern=TransporterCLIOutput(secrets:[])
+    modern.line("2026-12-31 17:00:00.123 WARNING: [altool.fixture] fixture warning")
+    modern.line("2026-12-31 17:00:00.124 INFO: [altool.fixture] VALIDATION SUCCEEDED")
+    modern.result.exitCode=0
+    precondition(modern.result.verified && modern.result.succeeded && modern.result.warnings.count==1)
+    var warningOnly=TransporterCLIOutput(secrets:[])
+    warningOnly.line("WARNING: SDK version issue. Starting April 2027, iOS 27 SDK is required. (90725)")
+    warningOnly.line("No errors, 1 warnings, validating archive at './input.ipa'.")
+    warningOnly.result.exitCode=0
+    precondition(warningOnly.result.verified && warningOnly.result.succeeded && warningOnly.result.warnings.count==1 && warningOnly.result.errors.isEmpty)
+    precondition(!warningOnly.result.warnings.contains(where:{$0.contains("No errors")}))
+    for summary in ["No errors, 1 warning, validating archive at './input.ipa'.","2027-01-01 03:04:11.600 No errors, 2 warnings, validating archive at './input.ipa'."] {
+        var value=TransporterCLIOutput(secrets:[]);value.line(summary);value.result.exitCode=0
+        precondition(value.result.succeeded && value.result.verified && !value.result.warnings.isEmpty)
+    }
+    var warningWithoutSummary=TransporterCLIOutput(secrets:[])
+    warningWithoutSummary.line("WARNING: SDK version issue (90725)");warningWithoutSummary.result.exitCode=0
+    precondition(!warningWithoutSummary.result.verified)
+    var quotedValidation=TransporterCLIOutput(secrets:[])
+    quotedValidation.line("ERROR: No errors, 1 warnings, validating archive at './input.ipa'.")
+    precondition(!quotedValidation.result.verified)
+    var realFailure=warningOnly
+    realFailure.line("ERROR: Invalid binary (90125)");precondition(!realFailure.result.succeeded)
+    var nonzero=warningOnly;nonzero.result.exitCode=1;precondition(!nonzero.result.succeeded)
+    var timedout=warningOnly;timedout.result.timedOut=true;precondition(!timedout.result.succeeded)
+    modern.line("2026-12-31 17:00:01.000 ERROR: [altool.fixture] Invalid Swift Support (90426)")
+    precondition(!modern.result.succeeded && modern.result.errors.contains(where:{$0.contains("90426")}))
+    var modernUpload=TransporterCLIOutput(secrets:[credentials.password,credentials.username])
+    modernUpload.line("2026-12-31 17:00:00.100 INFO: [altool.fixture] Using Aspera transfer")
+    modernUpload.line("2026-12-31 17:00:00.101 DEBUG: Client configuration SessionId=fixture-sensitive-session")
+    modernUpload.line("2026-12-31 17:00:00.102 INFO: [altool.fixture] UPLOAD SUCCEEDED with no errors")
+    modernUpload.result.exitCode=0
+    precondition(modernUpload.result.uploaded && modernUpload.result.succeeded && !modernUpload.result.context.joined().contains("fixture-sensitive-session"))
+    precondition(modernUpload.result.context.contains(where:{$0.contains("Aspera")}))
+    var udpUpload=TransporterCLIOutput(secrets:[])
+    udpUpload.line("2026-12-31 17:36:15.299 DEBUG: [altool.76D089E40] <RLT-003> INFO: Finished upload for reservation: (fixture) file: (input.ipa)")
+    udpUpload.result.exitCode=0
+    precondition(!udpUpload.result.uploaded,"100%/finished transfer alone is not delivery acknowledgement")
+    udpUpload.line("2026-12-31 17:36:17.335 DEBUG: [altool.76D089E40] 1 package was uploaded successfully:")
+    udpUpload.line("2026-12-31 17:36:17.872 No errors uploading archive at './input.ipa'.")
+    precondition(udpUpload.result.succeeded && udpUpload.result.uploaded && TransporterCLI.deliveryReport(udpUpload.result).errors.isEmpty)
+    var archiveAck=TransporterCLIOutput(secrets:[])
+    archiveAck.line("No errors uploading archive at './input.ipa'.");archiveAck.result.exitCode=0
+    precondition(archiveAck.result.uploaded && archiveAck.result.succeeded)
+    archiveAck.line("ERROR: later failure");precondition(!archiveAck.result.succeeded)
+    var quotedAck=TransporterCLIOutput(secrets:[])
+    quotedAck.line("ERROR: No errors uploading archive at './input.ipa'.")
+    precondition(!quotedAck.result.uploaded)
+    let appleStatus=try TransporterCLI.parseAppleStatus(Data("""
+    {"delivery":{"state":"PROCESSING","bundleId":"vn.gameaccess.fixture"},"sessionToken":"must-never-appear"}
+    """.utf8),credentials:credentials)
+    precondition(appleStatus.accepted && appleStatus.state=="PROCESSING" && !appleStatus.details.joined().contains("must-never-appear"))
+    let failedStatus=try TransporterCLI.parseAppleStatus(Data("{\"status\":\"FAILED\",\"message\":\"fixture failed\"}".utf8),credentials:credentials)
+    precondition(!failedStatus.accepted && failedStatus.details.contains(where:{$0.contains("fixture failed")}))
+    var deliveryResult=TransporterCLIResult(exitCode:1)
+    deliveryResult.errors=["Client configuration failed","Fixture configuration detail"]
+    deliveryResult.warnings=["Fixture upload warning"]
+    let deliveryReport=TransporterCLI.deliveryReport(deliveryResult)
+    precondition(deliveryReport.exitCode==1 && deliveryReport.errors==deliveryResult.errors && deliveryReport.warnings==deliveryResult.warnings)
+    var parsed=TransporterCLIOutput(secrets:[credentials.username,credentials.password])
+    parsed.line("[date] <main> WARNING: ITMS-90000: fixture warning")
+    parsed.line("[date] <main> INFO: Done verifying")
+    parsed.line("1 package(s) were verified successfully:")
+    parsed.result.exitCode=0
+    precondition(parsed.result.verified && parsed.result.succeeded && parsed.result.warnings.count==1 && !parsed.result.uploaded)
+    parsed.line("[date] <main> ERROR: ITMS-90426: SwiftSupport missing")
+    precondition(!parsed.result.succeeded && parsed.result.errors.count==1)
+    var secretOutput=TransporterCLIOutput(secrets:[credentials.username,credentials.password])
+    secretOutput.line("[date] <main> DEBUG: Password = \(credentials.password)")
+    secretOutput.line("[date] <main> ERROR: Account \(credentials.username) password=\(credentials.password)")
+    secretOutput.line("[date] <main> WARNING: SessionId=unexpected-secret")
+    let safe=(secretOutput.result.errors+secretOutput.result.warnings).joined()
+    precondition(!safe.contains(credentials.password) && !safe.contains(credentials.username) && !safe.contains("unexpected-secret"))
+    var unknown=TransporterCLIOutput(secrets:[])
+    unknown.line("usage: iTMSTransporter -help");unknown.result.exitCode=0
+    precondition(!unknown.result.verified && !unknown.result.uploaded)
+    unknown.line(String(repeating:"x",count:32769));precondition(unknown.result.incomplete)
+    print("PASS: CLI argv separates Verify/upload, no password argv, full asset checks, bounded/redacted issues and explicit success markers")
+
+    let script=directory.appendingPathComponent("fake-transporter.sh")
+    try Data("""
+    #!/bin/sh
+    if [ "$GAMEACCESS_TRANSPORTER_PASSWORD" != "private-fixture-password" ]; then exit 7; fi
+    if [ "$1" = "timeout" ]; then exec /bin/sleep 5; fi
+    printf '%s\\n' '[fixture] <main> WARNING: ITMS-FIXTURE: warning' '1 package(s) were verified successfully:'
+    if [ "$1" = "success" ]; then exit 0; fi
+    printf '%s\\n' '[fixture] <main> ERROR: ITMS-FAIL: deliberate failure' >&2
+    exit 1
+    """.utf8).write(to:script)
+    try FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:script.path)
+    let result=try TransporterCLI.run(executable:script,args:["verify"],credentials:credentials,directory:directory,timeout:5)
+    precondition(result.exitCode==1 && result.warnings.count==1 && result.errors.count==1 && !result.succeeded,"exit=\(result.exitCode), warnings=\(result.warnings.count), errors=\(result.errors.count)")
+    let success=try TransporterCLI.run(executable:script,args:["success"],credentials:credentials,directory:directory,timeout:5)
+    precondition(success.succeeded && success.verified && success.warnings.count==1 && !success.uploaded)
+    let start=Date()
+    let timeout=try TransporterCLI.run(executable:script,args:["timeout"],credentials:credentials,directory:directory,timeout:0.1)
+    precondition(timeout.timedOut && !timeout.succeeded && Date().timeIntervalSince(start)<4)
+    print("PASS: real child process drains stdout/stderr, reads password only from environment and times out without retries; no Apple network")
+}
+
+extension AppDelegate {
+    @MainActor func runRemoteSmoke(_ bridge:SignerBridge,directory:URL) {
+        Task { @MainActor in
+            let fileRoot=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/.GameAccessRemoteTests-"+UUID().uuidString)
+            defer{try? FileManager.default.removeItem(at:fileRoot)}
+            do {
+                try await Task.detached{try auditTransporterCLI(directory:directory)}.value
+                let store=try CatalogStore(directory:directory.appendingPathComponent("RemoteCatalog").resolvingSymlinksInPath())
+                var fixture=StudioGame.make(name:"Original",bundleID:"vn.gameaccess.fixture")
+                fixture.recordSuccessfulBuild(version:"1.2",build:"12",output:"fixture.ipa")
+                fixture.locked=true
+                var catalog=Catalog();catalog.games=[fixture];try store.save(catalog)
+                let telegram=TelegramService(root:store.directory.appendingPathComponent("Telegram"),downloadRoot:fileRoot.appendingPathComponent("TelegramDownloads"),loadSecrets:false)
+                let state=StudioState(signer:bridge,storeOverride:store,loadKeychain:false,telegramOverride:telegram)
+                state.cleanupDefaultOutputDirectory=fileRoot.appendingPathComponent("DefaultGameAccess")
+                let control=RemoteControl(state:state,port:18893)
+                var tailscaleReady=false,tailscaleReads=0
+                control.tailscalePollNanoseconds=20_000_000
+                control.readTailscaleStatus={
+                    tailscaleReads+=1
+                    guard tailscaleReady else{throw StudioError("fixture Tailscale starts later than GameAccess")}
+                    return Data(#"{"BackendState":"Running","Self":{"DNSName":"fixture.tailtest.ts.net."}}"#.utf8)
+                }
+                state.remoteControl=control
+                control.start()
+                defer{control.stop()}
+                let base="http://127.0.0.1:18893"
+                func fetch(_ path:String,body:[String:Any]?=nil,origin:String?=nil,token:String?=nil,host:String?=nil) async throws -> (Int,[String:Any],Data) {
+                    var request=URLRequest(url:URL(string:base+path)!);request.timeoutInterval=10
+                    if let body=body {request.httpMethod="POST";request.httpBody=try JSONSerialization.data(withJSONObject:body);request.setValue("application/json",forHTTPHeaderField:"Content-Type")}
+                    if let origin=origin {request.setValue(origin,forHTTPHeaderField:"Origin")}
+                    if let token=token {request.setValue(token,forHTTPHeaderField:"X-GameAccess-CSRF")}
+                    if let host=host {request.setValue(host,forHTTPHeaderField:"Host")}
+                    let (data,response)=try await URLSession.shared.data(for:request)
+                    return ((response as! HTTPURLResponse).statusCode,(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] ?? [:],data)
+                }
+                var snapshot:[String:Any]=[:]
+                for _ in 0..<30 {
+                    if let result=try? await fetch("/api/state"),result.0==200 {snapshot=result.1;break}
+                    try await Task.sleep(nanoseconds:100_000_000)
+                }
+                guard let csrf=snapshot["csrf"] as? String else{throw StudioError("Remote listener did not start")}
+                @MainActor func command(_ action:String,_ extra:[String:Any]=[:],id:String=UUID().uuidString) async throws -> (Int,[String:Any],Data) {
+                    var body=extra;body["action"]=action;body["commandID"]=id;body["formID"]=state.formID;body["uiRevision"]=RemoteControl.uiRevision
+                    return try await fetch("/api/action",body:body,origin:base,token:csrf)
+                }
+                precondition((snapshot["games"] as! [[String:Any]]).count==1)
+                precondition(snapshot["apiKey"]==nil && snapshot["gameKey"]==nil && snapshot["settings"]==nil)
+                let root=try await fetch("/");precondition(root.0==200 && String(decoding:root.2,as:UTF8.self).contains("data-ui-revision=\"\(RemoteControl.uiRevision)\""))
+                precondition(!String(decoding:root.2,as:UTF8.self).contains("{{APP_VERSION}}"))
+                precondition(snapshot["uiRevision"] as? Int==RemoteControl.uiRevision)
+                let loadingScript=try await fetch("/loading.js")
+                precondition(loadingScript.0==200 && String(decoding:loadingScript.2,as:UTF8.self).contains("freshPoll"))
+                let outcomeScript=try await fetch("/review-status.js")
+                precondition(outcomeScript.0==200 && String(decoding:outcomeScript.2,as:UTF8.self).contains("GameAccessReviewStatus"))
+                for key in ["readingProfile","refreshingIdentities","refreshingProfiles","loadingCredentials"] {precondition(snapshot[key] as? Bool==false)}
+                print("PASS: real loopback HTTP serves mobile/loading assets and work flags with shared history without exposing credentials")
+                let malicious=try await fetch("/api/state",origin:"https://evil.example");precondition(malicious.0==403)
+                let rebinding=try await fetch("/api/state",host:"evil.example");precondition(rebinding.0==403)
+                let missingToken=try await fetch("/api/action",body:["action":"new","commandID":UUID().uuidString],origin:base)
+                precondition(missingToken.0==403 && state.catalog.games.count==1)
+                print("PASS: cross-origin requests, DNS rebinding and missing CSRF token are rejected")
+                let unavailableTail=try await fetch("/api/state",host:"fixture.tailtest.ts.net:8443")
+                precondition(unavailableTail.0==403 && state.webURL.isEmpty)
+                tailscaleReady=true
+                for _ in 0..<100 where state.webURL.isEmpty {try await Task.sleep(nanoseconds:20_000_000)}
+                precondition(tailscaleReads>=2 && state.webURL=="https://fixture.tailtest.ts.net:8443")
+                let recoveredTail=try await fetch("/api/state",host:"fixture.tailtest.ts.net:8443")
+                precondition(recoveredTail.0==200)
+                let unrelatedTail=try await fetch("/api/state",host:"other.tailtest.ts.net:8443");precondition(unrelatedTail.0==403)
+                let unsafeNames=["evil.example","fixture.tailtest.ts.net:4443","user@fixture.tailtest.ts.net","fixture.tailtest.ts.net/extra"]
+                for name in unsafeNames {
+                    let data=try JSONSerialization.data(withJSONObject:["BackendState":"Running","Self":["DNSName":name]])
+                    precondition(RemoteControl.tailscaleOrigin(from:data)==nil)
+                }
+                let originBeforeFailure=state.webURL
+                tailscaleReady=false;try await Task.sleep(nanoseconds:60_000_000)
+                precondition(state.webURL==originBeforeFailure)
+                tailscaleReady=true
+                print("PASS: late Tailscale startup recovers the exact HTTPS origin without restart; unrelated hosts stay blocked and temporary status failure retains only the known origin")
+                let commandID=UUID().uuidString
+                let renamed=try await command("rename",["gameID":fixture.id,"name":"  Remote Đổi Tên  "],id:commandID)
+                precondition(renamed.0==200)
+                let repeated=try await command("rename",["gameID":fixture.id,"name":"Must not apply twice"],id:commandID)
+                precondition(repeated.0==200)
+                let saved=try store.load();precondition(saved.games.count==1 && saved.games[0].name=="Remote Đổi Tên")
+                precondition(saved.games[0].id==fixture.id && saved.games[0].expiresAt==fixture.expiresAt && saved.games[0].locked && saved.games[0].builtAt==fixture.builtAt && saved.games[0].releaseID==fixture.releaseID)
+                print("PASS: remote rename persists one history row and preserves Game ID, lock, build and expiry; duplicate command has no second effect")
+                let edit=try await command("edit",["gameID":fixture.id]);precondition(edit.0==200 && state.editingID==fixture.id)
+                let renamedForm=try await command("save_name",["name":"From signing screen"]);precondition(renamedForm.0==200 && state.catalog.games[0].name=="From signing screen")
+                let oldForm=state.formID
+                _ = try await command("new")
+                let stale=try await fetch("/api/action",body:["action":"save_name","name":"Stale","formID":oldForm,"commandID":UUID().uuidString],origin:base,token:csrf)
+                precondition(stale.0==409 && state.catalog.games[0].name=="From signing screen")
+                state.busy=true
+                let busy=try await command("new");precondition(busy.0==409);state.busy=false
+                print("PASS: signing-screen rename shares the catalog; stale forms and concurrent signing commands are blocked")
+                try FileManager.default.createDirectory(at:fileRoot,withIntermediateDirectories:true)
+                try Data("fixture".utf8).write(to:fileRoot.appendingPathComponent("fixture.ipa"))
+                try Data("not input".utf8).write(to:fileRoot.appendingPathComponent("secret.txt"))
+                try FileManager.default.createSymbolicLink(at:fileRoot.appendingPathComponent("escape"),withDestinationURL:URL(fileURLWithPath:"/tmp"))
+                var components=URLComponents();components.path="/api/files";components.queryItems=[URLQueryItem(name:"path",value:fileRoot.path),URLQueryItem(name:"kind",value:"input")]
+                let files=try await fetch(components.string!)
+                let entries=files.1["entries"] as! [[String:Any]]
+                precondition(entries.count==1 && entries[0]["name"] as? String=="fixture.ipa")
+                do {_ = try MacFileBrowser.resolve(fileRoot.appendingPathComponent("escape").path);fatalError("symlink escaped browser roots")}catch{}
+                let denied=try await fetch("/api/files?path=/etc&kind=resource");precondition(denied.0==400)
+                print("PASS: Mac file browser filters IPA input and rejects symlink escapes and system directories")
+                let priorIdentity=state.catalog.settings.identity,priorIdentities=state.identities
+                state.identities=["Fixture certificate"]
+                var batchForm=state.remoteControl!.snapshot()["form"] as! [String:Any]
+                batchForm["identity"]="Fixture certificate";batchForm["profile"]="";batchForm["name"]="Batch draft"
+                batchForm["outputDirectory"]=fileRoot.path;batchForm["files"]=[] as [[String:Any]]
+                batchForm["batchCount"]=5;batchForm["build"]="100";batchForm["version"]="2.5.0"
+                let batchDraft=try await command("save_form",["form":batchForm]);precondition(batchDraft.0==200 && state.batchCount==5 && state.appBuildInput=="100" && !state.busy)
+                for invalid in [2,0,6] {batchForm["batchCount"]=invalid;let rejected=try await command("save_form",["form":batchForm]);precondition(rejected.0==400 && state.batchCount==5)}
+                batchForm["batchCount"]=5;batchForm["build"]="1.2";let badBuild=try await command("save_form",["form":batchForm]);precondition(badBuild.0==400 && state.appBuildInput=="100" && !state.busy)
+                state.batchCount=1;state.catalog.settings.identity=priorIdentity;state.identities=priorIdentities
+                print("PASS: HTTP batch form accepts five numeric builds, rejects unsupported count/dotted Build atomically without starting a job")
+                let invalid=try await command("sign",["form":[:]]);precondition(invalid.0==400 && !state.busy)
+                let illegalName=try await command("rename",["gameID":fixture.id,"name":"   "]);precondition(illegalName.0==400)
+                let finalCatalog=try store.load();precondition(finalCatalog.games.count==1)
+                print("PASS: invalid sign and rename requests do not start jobs or create history rows")
+                let telegramDTO=(try await fetch("/api/state")).1["telegram"] as! [String:Any]
+                precondition(telegramDTO["ready"] as? Bool==false && telegramDTO["apiHash"]==nil && telegramDTO["qrLink"]==nil && telegramDTO["phone"]==nil)
+                for (action,extra) in [("telegram_saved",[String:Any]()),("telegram_link",["link":"https://t.me/fixture/123"]),("telegram_link",["link":"https://evil.example/file.ipa"]),("telegram_download",["id":"unknown"]),("telegram_resume",["id":"unknown"]),("telegram_use",["id":"unknown"]),("telegram_login",["password":"never-accepted-fixture"]) ] {
+                    let rejected=try await command(action,extra);precondition(rejected.0==400 && state.catalog.games.count==1)
+                }
+                print("PASS: Telegram controls require native connection, reject arbitrary URLs/unknown files, expose no credentials and preserve game history")
+                try FileManager.default.createDirectory(at:telegram.downloadRoot,withIntermediateDirectories:true)
+                let tgIPA=telegram.downloadRoot.appendingPathComponent("selected-telegram.ipa")
+                try FileManager.default.copyItem(at:directory.appendingPathComponent("telegram-fixture.ipa"),to:tgIPA)
+                let tgSize=(try FileManager.default.attributesOfItem(atPath:tgIPA.path)[.size] as! NSNumber).int64Value
+                var downloaded=TelegramDownload(chatID:1,messageID:2,remoteID:"fixture",fileID:3,name:"selected-telegram.ipa",bytes:tgSize)
+                downloaded.state="complete";downloaded.received=tgSize;downloaded.path=tgIPA.path
+                telegram.downloads=[downloaded]
+                state.updateJob(state.catalog.games[0]);let updateForm=state.formID
+                let selectedTelegram=try await command("telegram_use",["id":downloaded.id])
+                precondition(selectedTelegram.0==202)
+                for _ in 0..<100 where state.readingIPA {try await Task.sleep(nanoseconds:30_000_000)}
+                precondition(!state.readingIPA && state.error==nil && state.sourceVersion=="1.0" && state.sourceBuild=="1")
+                precondition(state.editingID==fixture.id && state.formID != updateForm && state.catalog.games.count==1)
+                precondition(state.catalog.games[0].locked && state.catalog.games[0].expiresAt==fixture.expiresAt)
+                print("PASS: real downloaded IPA can be selected over HTTP for Update without replacing Game ID, lock, expiry or adding history")
+                let originalGame=state.catalog.games[0]
+                var review=IPAReview(gameID:originalGame.id,gameName:originalGame.name,sourcePath:originalGame.outputPath,fileName:"mock-handoff.ipa",
+                                     version:originalGame.signedVersion,build:originalGame.signedBuild,bundleID:originalGame.bundleID,buildID:originalGame.releaseID ?? "",bytes:16,sha256:"",builtAt:originalGame.builtAt)
+                let folder=try IPAReviewService.directory(store.directory,id:review.id)
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                let mock=folder.appendingPathComponent(review.fileName)
+                let mockData=Data("mock-handoff-only".utf8);try mockData.write(to:mock)
+                review.sha256=try IPAReviewService.digest(mock)
+                state.catalog.ipaReview=review;try state.persist()
+                @MainActor func idle(_ target:StudioState) async throws {
+                    for _ in 0..<100 where target.busy {try await Task.sleep(nanoseconds:20_000_000)}
+                    precondition(!target.busy)
+                }
+                state.transporterAvailable={true};state.transporterMode={.verify}
+                let permissionState:[String:Any]=["supported":true,"accessibility":false,"screenRecording":false,"capturePhase":"selecting","pickerSupported":true]
+                state.transporterPermissions={permissionState}
+                let notReady=control.snapshot()["review"] as! [String:Any]
+                precondition(notReady["canVerify"] as? Bool==false && notReady["canDeliver"] as? Bool==false && notReady["canHandoff"] as? Bool==false)
+                for action in ["new","sign","verify_review","deliver_review","transporter_setup"] {
+                    let result=try await fetch("/api/action",body:["action":action,"commandID":UUID().uuidString,"reviewID":review.id,"formID":state.formID,"confirmed":true],origin:base,token:csrf)
+                    precondition(result.0==409 && result.1["reloadRequired"] as? Bool==true && !state.busy && state.catalog.ipaReview?.id==review.id)
+                }
+                for revision in (2...RemoteControl.uiRevision+1) where revision != RemoteControl.uiRevision {
+                    let result=try await fetch("/api/action",body:["action":"verify_review","uiRevision":revision,"commandID":UUID().uuidString,"reviewID":review.id,"confirmed":true],origin:base,token:csrf)
+                    precondition(result.0==409 && !state.busy)
+                }
+                for action in ["handoff_review","upload_review"] {
+                    let rejected=try await command(action,["reviewID":review.id,"confirmed":true,"safeModeConfirmed":true]);precondition(rejected.0==409)
+                }
+                precondition(state.catalog.games.count==1 && state.catalog.games[0].id==originalGame.id && state.catalog.ipaReview?.deliveryState=="ready")
+                print("PASS: old/mismatched web revisions and legacy handoff/upload commands are rejected before changing state or opening Transporter")
+                precondition(TransporterBridge.mode(from:NSNumber(value:0)) == .wait)
+                precondition(TransporterBridge.mode(from:NSNumber(value:1)) == .automatic)
+                precondition(TransporterBridge.mode(from:NSNumber(value:2)) == .verify)
+                precondition(TransporterBridge.mode(from:true) == .unknown && TransporterBridge.mode(from:"2") == .unknown)
+                do {try TransporterBridge.validate(.automatic,safeModeConfirmed:true);fatalError("automatic delivery allowed")}catch{}
+                try Data("tampered".utf8).write(to:mock)
+                do{_=try IPAReviewService.validate(review,game:originalGame,root:store.directory);fatalError("tampered review accepted")}catch{}
+                try mockData.write(to:mock)
+                let frozen=try IPAReviewService.validate(review,game:originalGame,root:store.directory);precondition(frozen==mock)
+                print("PASS: automatic delivery mode is rejected; altered frozen IPA is rejected without any external application event")
+                func expectStatus(_ action:String,_ body:[String:Any],_ expected:Int) async throws {
+                    let result=try await command(action,body);precondition(result.0==expected)
+                }
+                // Fake driver: all HTTP/state/persistence guards run, no GUI or Apple network.
+                state.transporterPreflight={}
+                var probes=0
+                state.transporterProbe={probes+=1;return "fixture probe succeeded without IPA"}
+                try await expectStatus("verify_review",["reviewID":review.id,"confirmed":true],400)
+                precondition(!state.busy && state.catalog.ipaReview?.deliveryState=="ready")
+                var savedApple:TransporterCredentials?
+                state.saveAppleCredentials={savedApple=$0}
+                let appleBody:[String:Any]=["username":"fixture@example.invalid","password":"fixture-private-password","provider":"FixtureTeam","confirmed":true]
+                var missingConsent=appleBody;missingConsent["confirmed"]=false
+                try await expectStatus("apple_connection_save",missingConsent,400);precondition(savedApple==nil)
+                try await expectStatus("apple_connection_save",appleBody,200)
+                precondition(savedApple?.username=="fixture@example.invalid")
+                let appleJSON=String(decoding:try JSONSerialization.data(withJSONObject:control.snapshot()),as:UTF8.self)
+                precondition(!appleJSON.contains("fixture@example.invalid") && !appleJSON.contains("fixture-private-password"))
+                precondition((control.snapshot()["review"] as! [String:Any])["canVerify"] as? Bool==true)
+                try await expectStatus("transporter_probe",[:],202);try await idle(state)
+                precondition(probes==1 && state.catalog.games.count==1 && state.catalog.ipaReview?.verification==nil)
+                try await expectStatus("transporter_setup",[:],400)
+                print("PASS: CLI requires explicit Apple connection consent, excludes credentials from snapshots and needs no GUI grants; version probe does not Verify/upload IPA")
+                var verifications=0,deliveries=0
+                state.transporterVerify={ticket,file,progress in
+                    precondition(file==mock && ticket.sha256==review.sha256);verifications+=1;progress("fake verifying")
+                    var output=TransporterCLIOutput(secrets:[])
+                    output.line("WARNING: SDK version issue. Starting April 2027, iOS 27 SDK is required. (90725)")
+                    output.line("No errors, 1 warnings, validating archive at './input.ipa'.");output.result.exitCode=0
+                    return TransporterCLI.verificationResult(ticket,file:file,credentials:state.appleCredentials!,result:output.result)
+                }
+                state.transporterDeliver={ticket,file,_ in precondition(file==mock && ticket.verification?.allowsUpload==true);deliveries+=1}
+                review.deliveryState="ready";state.catalog.ipaReview=review;try state.persist()
+                let verifyUnconfirmed=try await command("verify_review",["reviewID":review.id]);precondition(verifyUnconfirmed.0==400 && verifications==0)
+                let deliverBeforeVerify=try await command("deliver_review",["reviewID":review.id,"confirmed":true]);precondition(deliverBeforeVerify.0==400 && deliveries==0)
+                let verifying=try await command("verify_review",["reviewID":review.id,"confirmed":true]);precondition(verifying.0==202);try await idle(state)
+                precondition(verifications==1 && deliveries==0 && state.catalog.ipaReview?.deliveryState=="verified")
+                let verified=state.catalog.ipaReview!.verification!
+                let verifiedDTO=control.snapshot()["review"] as! [String:Any]
+                precondition(verifiedDTO["canDeliver"] as? Bool==true && (verifiedDTO["verification"] as? [String:Any])?["warnings"] as? [String]==verified.warnings)
+                let sameConnection=state.appleCredentials
+                state.appleCredentials=try TransporterCredentials.validated(username:"changed@example.invalid",password:"changed-fixture",provider:"")
+                precondition((control.snapshot()["review"] as! [String:Any])["canDeliver"] as? Bool==false)
+                try await expectStatus("deliver_review",["reviewID":review.id,"verificationID":verified.id,"sha256":review.sha256,"confirmed":true,"warningsAccepted":true],400)
+                state.appleCredentials=sameConnection
+                let deliveryBody:[String:Any]=["reviewID":review.id,"verificationID":verified.id,"sha256":review.sha256,"confirmed":true,"warningsAccepted":true]
+                var bad=deliveryBody;bad["warningsAccepted"]=false
+                try await expectStatus("deliver_review",bad,400)
+                bad=deliveryBody;bad["verificationID"]=UUID().uuidString;try await expectStatus("deliver_review",bad,400)
+                bad=deliveryBody;bad["sha256"]="wrong";try await expectStatus("deliver_review",bad,400)
+                bad=deliveryBody;bad["confirmed"]=false;try await expectStatus("deliver_review",bad,400)
+                precondition(deliveries==0)
+                try Data("tampered".utf8).write(to:mock)
+                try await expectStatus("deliver_review",deliveryBody,202);try await idle(state)
+                precondition(deliveries==0 && state.catalog.ipaReview?.deliveryState=="delivery_attention")
+                try await expectStatus("deliver_review",deliveryBody,400)
+                try mockData.write(to:mock)
+                var approved=review;approved.verification=verified;approved.deliveryState="verified";state.catalog.ipaReview=approved;try state.persist()
+                try await expectStatus("deliver_review",deliveryBody,202);try await idle(state)
+                precondition(deliveries==1 && state.catalog.ipaReview?.deliveryState=="delivery_requested")
+                try await expectStatus("deliver_review",deliveryBody,400);precondition(deliveries==1)
+                print("PASS: Verify returns warnings without delivery; separate confirmation, warning acknowledgement, exact hash and verification ID required; ambiguous/repeated delivery blocked")
+                var failureAttempts=0
+                let uploadReport=TransporterDeliveryReport(errors:["Client configuration failed","fixture secondary detail"],warnings:["fixture warning"],exitCode:1)
+                state.transporterDeliver={_,_,_ in failureAttempts+=1;throw TransporterDeliveryFailure(report:uploadReport)}
+                state.catalog.ipaReview=approved;try state.persist()
+                try await expectStatus("deliver_review",deliveryBody,202);try await idle(state)
+                precondition(failureAttempts==1 && state.catalog.ipaReview?.deliveryReport==uploadReport && state.catalog.ipaReview?.deliveryState=="delivery_attention")
+                let uploadDTO=(control.snapshot()["review"] as! [String:Any])["deliveryReport"] as! [String:Any]
+                precondition(uploadDTO["errors"] as? [String]==uploadReport.errors && uploadDTO["warnings"] as? [String]==uploadReport.warnings && uploadDTO["exitCode"] as? Int==1)
+                let failedReload=StudioState(signer:bridge,storeOverride:store,loadKeychain:false)
+                precondition(failedReload.catalog.ipaReview?.deliveryReport==uploadReport)
+                try await expectStatus("deliver_review",deliveryBody,400);precondition(failureAttempts==1)
+                print("PASS: upload errors/warnings/exit code persist across restart and are exposed separately from passed Verify; ambiguous failure never retries")
+                var statusQueries=0
+                state.appleStatusQuery={_,_ in statusQueries+=1;return TransporterCLI.AppleStatus(state:"PROCESSING",details:["state: PROCESSING"])}
+                try await expectStatus("check_upload_status",["reviewID":review.id,"deliveryID":"invalid"],400)
+                precondition(statusQueries==0)
+                let deliveryLookup=UUID().uuidString
+                try await expectStatus("check_upload_status",["reviewID":review.id,"deliveryID":deliveryLookup],202);try await idle(state)
+                precondition(statusQueries==1 && failureAttempts==1 && state.catalog.ipaReview?.deliveryState=="delivery_requested" && state.catalog.ipaReview?.deliveryReport?.appleStatus=="PROCESSING")
+                precondition(state.catalog.ipaReview?.deliveryReport?.deliveryID==deliveryLookup)
+                try await expectStatus("deliver_review",deliveryBody,400);precondition(failureAttempts==1)
+                print("PASS: Apple status lookup is read-only, validates identifiers, preserves errors and never calls/retries upload; positive server status can reconcile an ambiguous CLI result")
+                state.transporterVerify={ticket,file,_ in
+                    var value=ticket.verification!;value.artifactSHA256=ticket.sha256;value.packagePath=file.path;value.state="failed";value.errors=["ERROR ITMS-TEST"];value.completedAt=Date();return value
+                }
+                state.catalog.ipaReview=review;try state.persist()
+                try await expectStatus("verify_review",["reviewID":review.id,"confirmed":true],202);try await idle(state)
+                precondition(state.catalog.ipaReview?.deliveryState=="verify_failed" && (control.snapshot()["review"] as! [String:Any])["canDeliver"] as? Bool==false)
+                try await expectStatus("deliver_review",deliveryBody,400);precondition(deliveries==1)
+                var legacy=verified;legacy.driver=nil;precondition(!legacy.allowsUpload)
+                legacy.driver="transporter_gui_v1";precondition(!legacy.allowsUpload)
+                legacy.driver="transporter_cli_v1";precondition(!legacy.allowsUpload)
+                approved.deliveryState="delivering";state.catalog.ipaReview=approved;try state.persist()
+                let interrupted=StudioState(signer:bridge,storeOverride:store,loadKeychain:false)
+                precondition(interrupted.catalog.ipaReview?.deliveryState=="delivery_attention")
+                print("PASS: failed/legacy verification cannot unlock delivery; restart never resumes an interrupted upload")
+                let snapshotBeforeSession=state.catalog.games[0]
+                for action in ["new","edit","select_input"] {
+                    state.catalog.ipaReview=approved;try state.persist()
+                    let body:[String:Any]=action=="edit" ? ["gameID":originalGame.id]:action=="select_input" ? ["path":downloaded.path]:[:]
+                    let response=try await command(action,body);precondition([200,202].contains(response.0))
+                    for _ in 0..<100 where state.readingIPA {try await Task.sleep(nanoseconds:20_000_000)}
+                    precondition(state.catalog.ipaReview==nil && (try? store.load().ipaReview)==nil && FileManager.default.fileExists(atPath:mock.path))
+                    try await expectStatus("deliver_review",deliveryBody,400)
+                }
+                state.catalog.ipaReview=approved;state.gameName="fixture";state.catalog.settings.identity="";state.runJob(remote:true)
+                precondition(state.catalog.ipaReview==nil);try await idle(state)
+                let afterSession=state.catalog.games[0]
+                precondition(afterSession.id==snapshotBeforeSession.id && afterSession.locked==snapshotBeforeSession.locked && afterSession.expiresAt==snapshotBeforeSession.expiresAt && deliveries==1)
+                print("PASS: new/update/input/signing clear stale IPA review on disk immediately, reject old confirmations, keep frozen file, game ID/key/expiry unchanged even when signing fails")
+                let unconfirmedDelete=try await command("delete",["gameID":originalGame.id]);precondition(unconfirmedDelete.0==400 && !state.catalog.games[0].deleted)
+                let confirmedDelete=try await command("delete",["gameID":originalGame.id,"confirmed":true]);precondition([200,202].contains(confirmedDelete.0));try await idle(state)
+                let tombstone=try store.load().games[0]
+                precondition(tombstone.id==originalGame.id && tombstone.deleted && tombstone.locked && tombstone.expiresAt==originalGame.expiresAt)
+                state.catalog.ipaReview?.deliveryState="ready";try state.persist()
+                let revoked=try await command("handoff_review",["reviewID":review.id,"confirmed":true]);precondition(revoked.0==409)
+                print("PASS: confirmed deletion hides and locks fixture game, preserves its ID, and blocks its old Transporter review")
+                let cleanupRoot=fileRoot.appendingPathComponent("Cleanup")
+                try FileManager.default.createDirectory(at:cleanupRoot,withIntermediateDirectories:true)
+                let oldIPA=cleanupRoot.appendingPathComponent("old.ipa"),latestIPA=cleanupRoot.appendingPathComponent("latest.ipa")
+                try Data("old".utf8).write(to:oldIPA);try Data("latest".utf8).write(to:latestIPA)
+                var kept=StudioGame.make(name:"Cleanup retained",bundleID:"vn.cleanup.fixture");kept.recordSuccessfulBuild(version:"1",build:"1",output:latestIPA.path);state.catalog.games.append(kept)
+                state.catalog.settings.outputDirectory=cleanupRoot.path
+                let retainedIDs=state.catalog.games.map(\.id),retainedReview=state.catalog.ipaReview?.id
+                let catalogBytes=try Data(contentsOf:store.directory.appendingPathComponent("catalog.json"))
+                let fixtureTrash=fileRoot.appendingPathComponent("FixtureTrash");try FileManager.default.createDirectory(at:fixtureTrash,withIntermediateDirectories:true)
+                var moved:[String]=[]
+                state.cleanupTrash={file in
+                    precondition(file.path.hasPrefix(fileRoot.path+"/") || file.path.hasPrefix(store.directory.path+"/"),"Only disposable fixture paths may be moved by this test")
+                    try FileManager.default.moveItem(at:file,to:fixtureTrash.appendingPathComponent(UUID().uuidString+"-"+file.lastPathComponent));moved.append(file.path)
+                }
+                state.telegram.working=true;let downloading=try await command("cleanup_auto");precondition(downloading.0==400);state.telegram.working=false
+                state.busy=true;let busyCleanup=try await command("cleanup_auto");precondition(busyCleanup.0==409);state.busy=false
+                var oldDownload=TelegramDownload(chatID:1,messageID:1,remoteID:"old-fixture",fileID:1,name:"old.ipa",bytes:3);oldDownload.path=oldIPA.path;oldDownload.state="complete"
+                var retainedDownload=TelegramDownload(chatID:1,messageID:2,remoteID:"retained-fixture",fileID:2,name:"latest.ipa",bytes:6);retainedDownload.path=latestIPA.path;retainedDownload.state="complete"
+                var pausedDownload=TelegramDownload(chatID:1,messageID:3,remoteID:"paused-fixture",fileID:3,name:"paused.ipa",bytes:9);pausedDownload.state="paused";telegram.downloads=[oldDownload,retainedDownload,pausedDownload]
+                state.append("Disposable progress fixture");state.error="Disposable error"
+                let cleanupID=UUID().uuidString
+                let cleaned=try await command("cleanup_auto",id:cleanupID);precondition(cleaned.0==202)
+                for _ in 0..<80 {if !state.busy {break};try await Task.sleep(nanoseconds:50_000_000)}
+                precondition(!state.busy && state.error==nil && state.logs.isEmpty)
+                precondition(telegram.downloads.map(\.id)==[pausedDownload.id])
+                let downloadRestart=TelegramService(root:telegram.root,downloadRoot:telegram.downloadRoot,loadSecrets:false)
+                precondition(downloadRestart.downloads.map(\.id)==[pausedDownload.id])
+                let telegramAfter=(try await fetch("/api/state")).1["telegram"] as! [String:Any]
+                precondition((telegramAfter["downloads"] as! [[String:Any]]).count==1)
+
+                precondition(moved.contains(oldIPA.path) && !moved.contains(latestIPA.path) && FileManager.default.fileExists(atPath:latestIPA.path))
+                let moves=moved.count;_=try await command("cleanup_auto",id:cleanupID);precondition(moved.count==moves)
+                precondition(state.catalog.games.map(\.id)==retainedIDs && state.catalog.ipaReview?.id==retainedReview)
+                let afterCleanup=try Data(contentsOf:store.directory.appendingPathComponent("catalog.json"));precondition(afterCleanup==catalogBytes)
+                print("PASS: one automatic cleanup command moves only stale fixture IPAs, preserves latest/history/review, clears displayed progress and completed Telegram rows persistently (including protected files), blocks active work and ignores command replay")
+                var download=TelegramDownload(chatID:1,messageID:1,remoteID:"fixture",fileID:1,name:"old.ipa",bytes:3);download.path=oldIPA.path;download.state="complete";telegram.downloads=[download]
+                let removedDownload=try telegram.clearFinishedDownloads(cleanedPaths:[oldIPA.path]);precondition(removedDownload==1 && telegram.downloads.isEmpty)
+                state.catalog.settings.outputDirectory="/"
+                _=try await command("cleanup_auto")
+                for _ in 0..<80 {if !state.busy {break};try await Task.sleep(nanoseconds:50_000_000)}
+                precondition(state.error==nil && state.cleanupMessage.contains("quá rộng") && moved.count==moves)
+                print("PASS: broad filesystem roots are skipped and reported; completed Telegram rows disappear from both HTTP snapshots and persisted download history")
+                // The configured output can be a broad Downloads folder. Its
+                // dedicated GameAccess child must still be cleaned independently.
+                let defaultOutput=state.cleanupDefaultOutputDirectory
+                try FileManager.default.createDirectory(at:defaultOutput,withIntermediateDirectories:true)
+                let defaultOld=defaultOutput.appendingPathComponent("old-in-gameaccess.ipa")
+                try Data("old GameAccess output".utf8).write(to:defaultOld)
+                let defaultLatest=defaultOutput.appendingPathComponent("latest-in-gameaccess.ipa")
+                try Data("latest GameAccess output".utf8).write(to:defaultLatest)
+                var defaultGame=StudioGame.make(name:"Default output retained",bundleID:"vn.default.cleanup")
+                defaultGame.recordSuccessfulBuild(version:"1",build:"1",output:defaultLatest.path)
+                state.catalog.games.append(defaultGame)
+                let retiredFolder=try IPAReviewService.directory(store.directory,id:UUID().uuidString)
+                let activeFolder=try IPAReviewService.directory(store.directory,id:UUID().uuidString)
+                for folder in [retiredFolder,activeFolder] {try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)}
+                let retired=retiredFolder.appendingPathComponent("retired.ipa"),active=activeFolder.appendingPathComponent("active.ipa")
+                try Data("old snapshot".utf8).write(to:retired);try Data("active snapshot".utf8).write(to:active)
+                var activeReview=IPAReview(gameID:defaultGame.id,gameName:defaultGame.name,sourcePath:defaultLatest.path,fileName:active.lastPathComponent,version:defaultGame.signedVersion,build:defaultGame.signedBuild,bundleID:defaultGame.bundleID,buildID:defaultGame.releaseID ?? "",bytes:15,sha256:"fixture",builtAt:defaultGame.builtAt)
+                activeReview.id=activeFolder.lastPathComponent;state.catalog.ipaReview=activeReview
+                state.catalog.settings.outputDirectory=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads").path
+                try state.persist()
+                let beforeDefaultCleanup=try Data(contentsOf:store.file)
+                telegram.working=true;telegram.loadingSavedConnection=true
+                precondition(telegram.pending && !state.maintenanceBlocked)
+                _ = try await command("cleanup_auto");try await idle(state)
+                telegram.working=false;telegram.loadingSavedConnection=false
+                precondition(state.error==nil && moved.contains(defaultOld.path) && moved.contains(retired.path))
+                precondition(!FileManager.default.fileExists(atPath:defaultOld.path) && !FileManager.default.fileExists(atPath:retired.path))
+                precondition(FileManager.default.fileExists(atPath:defaultLatest.path) && FileManager.default.fileExists(atPath:active.path) && !moved.contains(active.path))
+                precondition(state.catalog.ipaReview?.id==activeReview.id && (try? Data(contentsOf:store.file))==beforeDefaultCleanup)
+                precondition(state.cleanupMessage.contains(defaultOutput.path) && state.cleanupMessage.contains("quá rộng"))
+                print("PASS: broad Downloads output still cleans dedicated GameAccess folder and retired review copies, preserves current review/latest/history/key metadata, reports scope and works while only waiting for Keychain")
+                precondition(NSApplication.shared.activationPolicy() == .accessory && NSApplication.shared.windows.isEmpty)
+                var loginEnabled=false;state.backgroundLogin={loginEnabled=$0};state.backgroundStatus={["mode":"background","loginStatus":loginEnabled ? "enabled":"disabled","signing":["stable":true,"name":"Fixture certificate"]]}
+                let login=try await command("background_login",["enabled":true]);precondition(login.0==200 && loginEnabled)
+                let serviceDTO=(try await fetch("/api/state")).1["service"] as! [String:Any];precondition(serviceDTO["mode"] as? String=="background" && serviceDTO["loginStatus"] as? String=="enabled")
+                let unknownPermission=try await command("open_mac_permission",["permission":"arbitrary"]);precondition(unknownPermission.0==400)
+                for (action,extra) in [("telegram_auth",["phase":"code","value":"fixture-only"]),("telegram_connect",["apiID":"0","apiHash":"invalid"])] {
+                    let rejectedAuth=try await command(action,extra);precondition(rejectedAuth.0==400)
+                }
+                print("PASS: service stays accessory with no app windows; web controls injected login item and rejects unknown permission/auth requests")
+                var verificationCalls=0,writtenSecret=""
+                state.catalog.settings.apiURL="http://127.0.0.1:8792";state.apiKey="fixture-existing-admin-secret-123456789"
+                state.verifyWebSetup={input in verificationCalls+=1;return try APIClient(origin:input.origin,secret:input.adminKey)};state.writeWebAdminSecret={writtenSecret=$0}
+                let noConsent=try await command("settings_save",["origin":"http://127.0.0.1:8792","secret":"fixture-new-admin-secret-123456789"]);precondition(noConsent.0==400 && verificationCalls==0 && writtenSecret.isEmpty)
+                let exfil=try await command("settings_save",["origin":"https://other.example","confirmed":true]);precondition(exfil.0==400 && verificationCalls==0)
+                let configured=try await command("settings_save",["origin":"http://127.0.0.1:8792","secret":"fixture-new-admin-secret-123456789","confirmed":true]);precondition(configured.0==202)
+                for _ in 0..<80 {if !state.busy{break};try await Task.sleep(nanoseconds:50_000_000)}
+                precondition(verificationCalls==1 && writtenSecret=="fixture-new-admin-secret-123456789" && state.apiKey==writtenSecret)
+                let configSnapshot=String(decoding:try await fetch("/api/state").2,as:UTF8.self);precondition(!configSnapshot.contains("fixture-new-admin-secret-123456789") && !configSnapshot.contains("fixture-existing-admin-secret-123456789"))
+                print("PASS: backend settings require explicit destination consent and a fresh key on origin changes, verify before saving, and never expose the key")
+                let draftStore=try CatalogStore(directory:directory.appendingPathComponent("DraftFixture"))
+                let draftState=StudioState(signer:bridge,storeOverride:draftStore,loadKeychain:false)
+                let source=directory.appendingPathComponent("telegram-fixture.ipa"),stamp=try SigningDraft.stamp(source)
+                let originalDraftGame=StudioGame.make(name:"Draft game",bundleID:"vn.gameaccess.fixture");draftState.catalog.games=[originalDraftGame]
+                let draft=SigningDraft(active:true,gameID:originalDraftGame.id,name:"Draft restored",inputPath:source.path,inputBytes:stamp.0,inputModified:stamp.1,version:"3.1",build:"310",identity:"-",profile:"",outputDirectory:fileRoot.path,outputFileName:"Restored.ipa",options:SigningOptions(),files:[],inject:false,manage:true)
+                try await draftState.restoreSigningDraft(draft)
+                precondition(draftState.editingID==originalDraftGame.id && draftState.catalog.games.count==1 && draftState.appVersionInput=="3.1" && draftState.appBuildInput=="310" && draftState.outputFileName=="Restored.ipa")
+                let encodedDraft=try JSONEncoder().encode(SigningDraft.capture(draftState));precondition(!String(decoding:encodedDraft,as:UTF8.self).contains("fixture-new-admin-secret-123456789"))
+                var staleDraft=draft;staleDraft.inputBytes+=1
+                do{try await draftState.restoreSigningDraft(staleDraft);precondition(false,"Changed source accepted")}catch{}
+                precondition(draftState.catalog.games.map(\.id)==[originalDraftGame.id] && !draftState.restoringDraft)
+                print("PASS: unfinished signing form restores source/Version/Build/preset and same game ID; changed inputs reject, draft excludes credentials")
+                print("Remote workflow: 27 integration groups passed; no real games, Apple uploads, Keychain, login items or user files changed")
+                try? FileManager.default.removeItem(at:fileRoot)
+                exit(0)
+            }catch{try? FileManager.default.removeItem(at:fileRoot);fputs("Remote workflow failed: \(error.localizedDescription)\n",stderr);exit(1)}
+        }
+    }
+}
+#endif

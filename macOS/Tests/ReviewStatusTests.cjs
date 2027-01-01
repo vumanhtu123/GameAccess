@@ -1,0 +1,36 @@
+'use strict';
+const assert=require('node:assert/strict');
+const {describe,presentIssues}=require('../GameAccessStudio/RemoteWeb/review-status.js');
+const base={id:'fixture',current:true,build:'139',state:'ready',message:'',verification:{}};
+assert.equal(describe({}),null);
+const build=describe({...base,state:'verify_failed',verification:{errors:['The bundle version must be higher than the previously uploaded version: ‘144’.','previousBundleVersion : 144']}});
+assert.equal(build.tone,'error');assert.match(build.summary,/139.*144/);assert.match(build.action,/145/);assert.match(build.action,/Game ID/);
+const unknownBuild=describe({...base,state:'verify_failed',verification:{errors:['The bundle version must be higher than the previously uploaded version: 1.4.4']}});
+assert.match(unknownBuild.action,/lớn hơn 1\.4\.4/);
+console.log('PASS: build conflict names current/previous build and gives a safe same-game Update instruction');
+const legacy=describe({...base,state:'delivery_attention',message:'Client configuration failed Không tự gửi lại;',verification:{state:'passed',errors:[]}});
+assert.equal(legacy.stage,'Upload');assert.equal(legacy.tone,'error');assert.equal(legacy.legacy,true);assert.match(legacy.summary,/không khởi tạo/);assert.match(legacy.action,/App Store Connect/);assert.equal(legacy.errors.length,1);
+assert.doesNotMatch(legacy.title,/Verify thành công/);
+const upload=describe({...base,state:'delivery_attention',verification:{state:'passed'},deliveryReport:{errors:['Client configuration failed','Another classified error'],warnings:['fixture warning'],exitCode:1}});
+assert.equal(upload.legacy,false);assert.equal(upload.errors.length,2);assert.equal(upload.warnings.length,1);assert.equal(upload.exitCode,1);
+console.log('PASS: upload failure overrides passed Verify, legacy detail is honest, and structured diagnostics/warnings remain available');
+assert.equal(describe({...base,state:'verified',verification:{warnings:['warning']}}).tone,'warning');
+assert.match(describe({...base,state:'verified',verification:{warnings:['warning']}}).action,/Có thể Upload.*chấp nhận cảnh báo/);
+assert.match(describe({...base,state:'verified'}).title,/Chưa Upload/);
+assert.equal(describe({...base,state:'verifying'}).tone,'pending');
+assert.equal(describe({...base,state:'delivering'}).stage,'Upload');
+assert.match(describe({...base,state:'delivery_requested'}).summary,/chưa phải xác nhận/);
+assert.match(describe({...base,state:'verify_attention',message:'Restart interrupted'}).title,/gián đoạn/);
+console.log('PASS: Verify, warnings, upload progress, interrupted work and Apple processing remain distinct');
+for(const error of ['Auth error (1235)','Invalid Swift Support (90426)','Unrecognized failure']){
+ const v=describe({...base,state:'verify_failed',verification:{errors:[error]}});assert.equal(v.tone,'error');assert.ok(v.summary);assert.match(v.action,/Upload đang bị chặn/);
+}
+console.log('PASS: auth/SwiftSupport explanations and unknown errors do not imply upload success');
+const sdk='SDK version issue. Starting April 2027, iOS 27 SDK is required.';
+const source=[sdk+' (90725)','server_warning :','code : 90725','description : '+sdk];
+assert.deepEqual(presentIssues(source),[sdk+' (90725)']);assert.equal(source.length,4);
+assert.deepEqual(presentIssues(['Unrecognized detail','code : 99999']),['Unrecognized detail']);
+assert.deepEqual(presentIssues(['code : 99999']),['code : 99999']);
+assert.equal(describe({...base,state:'verify_failed',verification:{errors:['=======================================','VERIFY FAILED with 1 errors','Invalid binary (90125)']}}).summary,'Invalid binary (90125)');
+assert.deepEqual(presentIssues(['<img src=x onerror=alert(1)>']),['<img src=x onerror=alert(1)>']);
+console.log('PASS: presentation deduplicates Apple metadata, keeps actionable errors, unknown messages and original full diagnostics');

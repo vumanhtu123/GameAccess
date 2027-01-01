@@ -40,3 +40,18 @@ GACTimedExitTest.plist
 **/wrangler.jsonc
 **/wrangler.toml
 !**/wrangler.example.jsonc
+macOS/.build/
+macOS/Artifacts/
+
+# Per-user state and generated credentials (source and fixtures stay tracked).
+**/xcuserdata/
+*.xcuserstate
+**/catalog.json
+**/signing-draft.json
+**/downloads.json
+**/identity.json
+**/designated-requirement.txt
+**/GameAccess.plist
+*.pfx
+*.provisionprofile
+.telegram-cache/

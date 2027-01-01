@@ -40,7 +40,7 @@ Các số trên là ví dụ. `lease_seconds` được giữ để tương thíc
 
 Sai credential có thể trả HTTP 200 với `allowed: false`; client phải đọc JSON. HTTP 400/413/415 là yêu cầu không hợp lệ. Lỗi DB/quá tải trả 503, không được suy thành “đã hết hạn”. `Retry-After` là gợi ý cho caller; runtime on-open cũ không tự thử lại.
 
-Headers kiểm tra: `X-GameAccess-Version: on-open-v3`, `X-GameAccess-Cache: db|coalesced|memory|edge|invalid`.
+Headers kiểm tra: `X-GameAccess-Version: studio-v4`, `X-GameAccess-Cache: db|coalesced|memory|edge|invalid`.
 
 ## Admin API
 
@@ -121,3 +121,18 @@ Khi tạo plist, chỉ lấy sáu trường cấu hình string; bỏ `Registrati
 `POST /games/{id}/discard-draft` là lệnh bảo trì dành cho bản nháp dưới 30 phút, có `expected_created_at` chính xác và chưa có cấu hình, metadata hoặc presence. Không phải chức năng xóa game đã phát hành và không nên gọi trong luồng cập nhật bình thường.
 
 Chỉ kiểm thử thao tác thay đổi quyền trên khách hàng/dữ liệu thử được tách riêng.
+
+
+## Native Studio
+
+App Mac dùng namespace `/api/admin/studio/` cho chính sách một key cố định theo Game ID, thời hạn 90 ngày từ lúc build/ký local thành công và xóa history đồng thời khóa game. Xem [hợp đồng và hướng dẫn Studio](../macOS/README.md#backend-đã-triển-khai-và-kết-nối). API cũ tiếp tục hỗ trợ game legacy; route rotate/configuration legacy từ chối game Studio để tránh đổi key ngoài ý muốn.
+
+
+### Xác nhận build local (Studio 0.2.2)
+
+`POST /api/admin/studio/games/{id}/build` nhận `build_id` (32 ký tự hex), `built_at` (Unix seconds của lúc ký/kiểm tra/lưu thành công), `version`, `build`. Server tính hạn `built_at + 90*86400`, không nhận deadline tùy ý từ client. Cùng build_id phải giữ nguyên metadata; retry không gia hạn. Update dùng ID build mới, giữ key và trạng thái khóa, vẫn một dòng history. Bản cũ/đã xóa/hết hạn không được phục hồi bằng retry. Trạng thái trả về có `built_at`, `active_release_id`, `expires_at` và không chứa token/hash.
+
+
+### Giới hạn public check (Worker studio-v5, chờ triển khai)
+
+`POST /api/v1/check` mặc định tối đa 60 request mỗi cửa sổ 60 giây trên cặp IP do hosting xác định + Game ID. Quota nguyên tử ở D1, không phụ thuộc isolate hoặc game_token. Quá quota: HTTP 429, `Retry-After` và JSON `{allowed:false,reason:"rate_limited",retry_after:seconds,server_time:epoch}`. Giữ nguyên xác thực và Game ID/key. Migration `0008_check_rate_limits.sql` phải được áp dụng trước code. Xem `../macOS/ANTI_SPAM.md` về trạng thái production và trust boundary.

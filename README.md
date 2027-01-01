@@ -1,102 +1,115 @@
 # GameAccess
 
-API và web admin quản lý quyền sử dụng game theo khách hàng: khóa, mở và gia hạn. Mỗi game có **Game ID riêng**, độc lập với Bundle ID và chứng chỉ ký.
+GameAccess Studio **0.9.2 (43)** là dịch vụ nền trên Mac, điều khiển bằng web qua Tailscale để tải, tiêm file, ký IPA và quản lý quyền sử dụng game. Mọi file được xử lý trực tiếp trên Mac; điện thoại chỉ gửi lệnh. Không cần tài khoản đăng nhập GameAccess.
 
-Web hiện tại: **https://game-access.gpt-bus-6976.chatgpt.site/**. Mật khẩu admin được cấu hình riêng trên hosting, không có trong repository.
+Phần ký dùng mã gốc [iOS App Signer](https://github.com/DanTheMan827/ios-app-signer), được cố định tại commit `ec11473fba2a693d2638d6225fba1873a961cdbb`. Xem [nguồn gốc và giấy phép](macOS/UPSTREAM.md).
 
-## Có gì trong repo?
+## Chức năng hiện tại
+
+- **Chỉ ký IPA** hoặc **tiêm dylib/framework/resource rồi ký**; có thể tự nhúng `GameAccess.framework` để quản lý game. Bundle ID tự lấy theo provisioning profile; có Version, Build, App Display Name, entitlements, Ignore PlugIns và tùy chọn get-task-allow.
+- **Ký 1 bản hoặc 5 bản liên tiếp**: giữ Version, tăng Build +1, lưu từng IPA riêng; hiển thị tiến độ và giữ các bản đã hoàn tất nếu lô ký gặp lỗi.
+- **Một game — một Game ID — một key**: Update giữ key gốc và một dòng history. Đổi tên history, khóa/mở và xóa game từ web; xóa history đồng thời thu hồi quyền game.
+- **Hạn 90 ngày từ lúc build/ký thành công**: bản cập nhật thay ngày bắt đầu và hạn của game, không tạo game/key mới. Đây là hạn quản lý GameAccess, không đọc hoặc thay đổi hạn TestFlight do Apple quản lý.
+- **Duyệt IPA → Verify → xem lỗi/cảnh báo → xác nhận Upload**. Verify dùng Apple altool; sau xác nhận riêng, upload dùng công cụ Transporter/Aspera chính thức ở nền. Warning không chặn upload sau khi được chấp nhận; error vẫn chặn. Đối chiếu Version, Build, Bundle ID và SHA-256 trước khi gửi; không tự upload hoặc gửi lại khi kết quả chưa rõ.
+- **Telegram tải trực tiếp về Mac**: chọn IPA từ tin nhắn đã lưu hoặc liên kết nhóm/kênh tài khoản có quyền truy cập; có tiến độ, tạm dừng và tiếp tục. Không tải qua điện thoại.
+- **Dọn IPA cũ bằng một nút**: quét `Downloads/GameAccess`, thư mục đầu ra cụ thể, Work và các bản duyệt cũ. Giữ IPA mới nhất, các IPA trong lô hiện tại, đầu vào và bản đang duyệt; chuyển file cũ vào Thùng rác. Không quét tràn toàn bộ Downloads/Desktop/Documents. Dọn file không phải chờ Telegram đọc Keychain.
+- **Dịch vụ nền tự chạy khi đăng nhập Mac**, dùng chữ ký Mac cố định để giữ danh tính qua cập nhật. Không cần cửa sổ app hoặc quyền điều khiển GUI Transporter trong luồng CLI hiện tại.
+
+## Mã nguồn trong repo
 
 | Thư mục | Nội dung |
 | --- | --- |
-| [`api/`](api/) | Mã Cloudflare Worker, giao diện admin, schema D1 và kiểm thử; khôi phục từ mã nguồn bản cloud đang chạy. |
-| [`examples/timed-exit/`](examples/timed-exit/) | Ví dụ dylib iOS tự thoát tại thời hạn cố định, công cụ chuẩn bị/ký bản sao IPA và kiểm thử tiến trình trên Mac. Đây là bộ thử độc lập, không kết nối API cấp quyền. |
-| [`docs/`](docs/) | Kiến trúc, API, triển khai, quản lý secret, kiểm thử và phạm vi mã nguồn đã khôi phục. |
+| [`macOS/`](macOS/README.md) | Dịch vụ Mac, web Tailscale, adapter iOS App Signer, Telegram, Transporter CLI, script build và kiểm thử. |
+| [`runtime/`](runtime/) | Source runtime iOS `GameAccess.framework`, chính sách kiểm tra khi khởi chạy và retry. |
+| [`api/`](api/README.md) | Cloudflare Worker, D1 migrations, API Studio, admin legacy và kiểm thử. |
+| [`examples/timed-exit/`](examples/timed-exit/README.md) | Ví dụ thử nghiệm độc lập; không thay thế runtime cấp quyền GameAccess. |
+| [`docs/`](docs/) | Hợp đồng API, triển khai, nguồn gốc và giới hạn kiểm chứng. |
 
-**Chưa có trong repo:** mã nguồn GUI Mac GameAccess Studio và runtime iOS kiểm tra thuê bao `GameAccess.framework`. Thư mục chứa hai phần này trước đó không còn trên máy khi tạo repo. Repo hiện là backend/admin cùng ví dụ thử nghiệm, chưa phải toàn bộ bộ cài kéo-thả IPA. Xem [phạm vi bàn giao](docs/RECOVERY.md).
+Repo không chứa IPA khách hàng, binary `.app`/framework/dylib, chứng chỉ/profile, mật khẩu, key thật, database, log hoặc dữ liệu Keychain.
 
-Repo không chứa IPA của khách hàng, app CNow/MUHANOI, chứng chỉ/profile, mật khẩu, token thật, database, log hay thông tin iPhone.
+## Dùng trên Mac và điện thoại
 
-## Chạy API/admin trên máy
+1. Build/cài dịch vụ theo [hướng dẫn macOS](macOS/README.md). Cấu hình chữ ký Mac cố định một lần, dùng lại khi cập nhật.
+2. Mở web local tại **http://127.0.0.1:8793**. Kết nối Mac và điện thoại vào cùng tailnet; dùng URL HTTPS Tailscale cổng **8443** hiển thị trong Cài đặt.
+3. Chọn IPA trên Mac hoặc tải trực tiếp từ Telegram. Chọn profile, chứng chỉ, chế độ ký và số bản; bấm bắt đầu ký.
+4. Chọn Build cần duyệt từ history, kiểm tra metadata, chạy Verify và đọc kết quả. Chỉ upload sau khi xác nhận riêng trên web.
 
-Yêu cầu: Node.js **22.5+** có `node:sqlite`, Python **3.9+** và Bash. Không cần cài npm dependencies cho kiểm thử và preview hiện tại.
+Không cần đăng nhập GameAccess; Telegram và Apple có bước kết nối riêng nếu dùng các chức năng đó. Secret được giữ trong Keychain, không đưa lên web dưới dạng giá trị có thể đọc lại. macOS vẫn có thể yêu cầu mở khóa/cho phép truy cập Keychain hoặc thư mục. Dịch vụ chạy sau khi người dùng đăng nhập Mac, không phải daemon chạy trước đăng nhập.
+
+## Build và kiểm thử Mac
+
+Yêu cầu: macOS 13+, Xcode có SDK macOS/iPhoneOS, Python 3, Homebrew và các thư viện TDLib/OpenSSL mà [script đóng gói](macOS/Scripts/bundle-telegram.sh) sử dụng. Runtime nhúng yêu cầu iOS 15+. Chứng chỉ/profile iOS và điều kiện phân phối TestFlight do chủ ứng dụng cung cấp.
 
 ```bash
 git clone https://github.com/vumanhtu123/GameAccess.git
-cd GameAccess/api
+cd GameAccess
+bash macOS/Scripts/build.sh
+```
+
+Kết quả ở `macOS/Artifacts/GameAccess Studio.app` và `macOS/Artifacts/GameAccess-Studio-Mac.zip`, đều bị loại khỏi Git. Build production yêu cầu identity Mac đã cấu hình; không tự tạo lại chứng chỉ hoặc chuyển sang ad-hoc khi thiếu cấu hình. Xem [hướng dẫn chữ ký cố định và build](macOS/README.md#build-và-kiểm-thử).
+
+Các kiểm tra chính:
+
+```bash
+npm --prefix api test
+bash macOS/Scripts/test-check-policy.sh
+bash macOS/Scripts/test-cleanup.sh
+bash macOS/Scripts/test-telegram.sh
+bash macOS/Scripts/test-remote.sh
+bash macOS/Scripts/test-signing.sh
+```
+
+Các test dùng fixture và chữ ký ad-hoc thử nghiệm khi cần; không tự gửi IPA thật lên Apple. Bộ kiểm tra UI tùy chọn dùng Playwright và Chrome riêng, không dùng profile trình duyệt cá nhân; xem [hướng dẫn macOS](macOS/README.md#build-và-kiểm-thử).
+
+## Chạy backend local
+
+Yêu cầu Node.js 22.5+ có `node:sqlite`, Python 3.9+ và Bash. API test/preview không cần npm dependencies.
+
+```bash
+cd api
 npm test
 npm run dev
 ```
 
-Mở **http://127.0.0.1:8792**. Mật khẩu **chỉ dành cho preview local**: `local-preview-admin-key-test-only`.
+Mở **http://127.0.0.1:8792**. Khóa fixture chỉ dùng cho preview local: `local-preview-admin-key-test-only`. Preview lắng nghe loopback và lưu SQLite tại `api/.local/`; không dùng fixture làm secret production.
 
-Preview chỉ lắng nghe loopback, dùng database giả lập D1 bằng SQLite trong `api/.local/` và có chế độ thử hạn 30 giây. Hai khóa cố định trong preview là fixture công khai; khi triển khai phải tạo secret riêng. Dữ liệu local không phải dữ liệu cloud.
-
-Build artifact:
+Build artifact Worker:
 
 ```bash
-# Vẫn ở thư mục api/
 cp .openai/hosting.example.json .openai/hosting.json
 npm run build
 npm run validate
 ```
 
-Artifact được tạo tại `api/dist/server/index.js`. Với Sites, thay project ID mẫu bằng ID dự án của bạn trước khi đóng gói/triển khai. Có [hướng dẫn triển khai Sites và Cloudflare](docs/DEPLOYMENT.md).
+Điền project/database của bạn, áp dụng D1 migrations theo thứ tự và cấu hình secret riêng trước khi deploy. Xem [triển khai backend](docs/DEPLOYMENT.md) và [hợp đồng API](docs/API.md).
 
-## Cách quản lý game và bản cập nhật
-
-1. Đăng nhập admin bằng khóa quản trị của hosting.
-2. Tạo khách hàng. Khách mới mặc định bị khóa và chưa có hạn dùng.
-3. Tạo game mới để nhận Game ID và cấu hình client.
-4. Khi xuất **bản cập nhật**, chọn lại **Game ID đã có** qua endpoint cấu hình; không tạo game mới chỉ vì version/build thay đổi.
-5. Gia hạn khách hàng để mở quyền cho các game của khách. Khóa khách hàng chặn tất cả game của họ ở lần kiểm tra tiếp theo; cũng có thể tắt riêng từng Game ID.
-
-**Không nhận diện game bằng Bundle ID.** Bốn nhánh dùng chung một Bundle ID vẫn có thể có bốn Game ID để quản lý riêng. Nếu muốn quản lý chung, cả bốn nhánh cùng dùng một Game ID. Bundle ID vẫn phải khớp cấu hình trong từng IPA; nó không thay thế danh tính game trên admin.
-
-Endpoint cập nhật là `POST /api/admin/games/{game_id}/configuration`. Nó giữ Game ID, không đổi tên/trạng thái game và không xoay token của IPA đã phát hành. API cũng trả `Registration.created_game` để công cụ đóng gói chỉ dọn game mới của lượt lỗi, không khóa nhầm game đang dùng.
-
-## Thời điểm kiểm tra quyền
-
-Chính sách của client đã dùng trong dự án là kiểm tra khi mở app và khi trở lại từ nền; không polling trong phiên đang được phép. API cung cấp kết quả kiểm tra, không tự ép tần suất gọi của client. Mã runtime iOS thực hiện chính sách này chưa có trong repo.
-
-Cache phía máy chủ mặc định tối đa **10 giây**, có giới hạn tại thời điểm hết hạn. Vì vậy:
-
-- Khóa/mở có thể trễ thêm tối đa khoảng 10 giây do cache, rồi áp dụng ở lần client kiểm tra tiếp theo.
-- Phiên đang được cho phép không tự bị ngắt nếu client không kiểm tra lại.
-- Gia hạn đặt hạn mới **một tháng lịch kể từ hiện tại**; không cộng vào phần hạn còn lại. “Mở lại” chỉ bỏ khóa nếu hạn hiện tại còn hiệu lực.
-
-## Cấu hình cần thiết
-
-| Biến | Ý nghĩa |
+| Cấu hình | Ý nghĩa |
 | --- | --- |
-| `DB` | D1 binding, chứa khách hàng, game, metadata và audit. |
-| `GAC_ADMIN_KEY` | Secret quản trị, tối thiểu 24 ký tự; nên tạo ngẫu nhiên dài. |
-| `GAC_GAME_CONFIG_KEY` | Secret ổn định, tối thiểu 32 ký tự, dùng tạo credential cấu hình lặp lại được. Giữ nguyên khi cập nhật máy chủ. |
-| `GAC_PUBLIC_ORIGIN` | HTTPS origin chính xác của API/admin, không kèm path. |
-| `GAC_CHECK_CACHE_SECONDS` | Mặc định 10; giới hạn 0–30. `0` tắt lưu cache, vẫn gom request trùng đang chờ. |
-| `GAC_DEMO_MODE` | `1` bật thử hạn 30 giây; dùng `0` cho vận hành thông thường. |
+| `DB` | D1 binding lưu khách hàng, game, release và audit. |
+| `GAC_ADMIN_KEY` | Secret quản trị, tối thiểu 24 ký tự. |
+| `GAC_GAME_CONFIG_KEY` | Secret ổn định để cấp cấu hình legacy, tối thiểu 32 ký tự; giữ nguyên qua deploy. |
+| `GAC_PUBLIC_ORIGIN` | HTTPS origin của API, không kèm `/api`; local được dùng `http://127.0.0.1:8792`. |
+| `GAC_CHECK_CACHE_SECONDS` | Cache check 0–30 giây, mặc định 10; `0` tắt cache. |
+| `GAC_CHECK_RATE_LIMIT` | Source v5: số lần check/phút theo IP + Game ID, mặc định 60; `0` tắt giới hạn. |
+| `GAC_DEMO_MODE` | `1` chỉ dùng thử, `0` cho vận hành thông thường. |
 
-Game API nhận kết nối Internet nhưng yêu cầu credential từng game. Mọi admin API đều yêu cầu bearer key; thao tác ghi kiểm tra Origin và CSRF header. Chỉ có URL công khai không đồng nghĩa được đọc/điều khiển admin.
+API quản trị yêu cầu bearer key; thao tác ghi kiểm tra Origin/CSRF. Web Mac không có màn hình đăng nhập nhưng chỉ nên truy cập qua tailnet tin cậy; không mở cổng điều khiển ra Internet công khai.
 
-## Kiểm thử
+## Kiểm tra quyền và tính sẵn sàng
 
-```bash
-cd api
-npm test                 # 18 kiểm thử Worker/D1 adapter
-npm run build
-npm run validate
-```
+Runtime hiện tại chỉ gọi API khi **khởi chạy tiến trình game**. Sau khi được cho phép, về nền/quay lại hoặc mở thông báo không gọi lại và không phủ màn hình kiểm tra. Hết hạn được theo dõi cục bộ; khóa từ xa áp dụng ở lần khởi chạy tiếp theo. Lỗi kết nối lúc khởi chạy có retry **15 → 30 → tối đa 60 giây**, không có quyền offline qua lần khởi chạy mới.
 
-Ví dụ timed-exit có bốn kiểm thử tiến trình thật trên Mac, hướng dẫn tại [README riêng](examples/timed-exit/README.md). CI chỉ chạy kiểm thử và build, **không tự deploy cloud hoặc cài lên iPhone**.
+Backend cloud hoạt động độc lập với Mac/Tailscale/Keychain; Mac cần hoạt động để ký, tải và quản trị từ web. Kiến trúc này không phải cam kết uptime tuyệt đối hoặc bảo đảm mọi mạng người dùng luôn kết nối được.
 
-Đường check dùng cache có giới hạn, gom request trùng và không ghi thống kê trên từng lượt. Kết quả tải theo đợt trước đây không phải cam kết 2.000 request/giây liên tục hay uptime tuyệt đối; xem [phạm vi xác minh](docs/VALIDATION.md).
+**Trạng thái đã kiểm chứng:** source repo có backend `studio-v5`, gồm migration `0008_check_rate_limits.sql` và giới hạn IP + Game ID. Trong lượt kiểm tra vận hành gần nhất, endpoint cloud còn trả `studio-v4`; bản v5 chưa được xác nhận triển khai production. Kiểm tra health ngắn hạn và unit test không thay thế log uptime/giám sát 24 giờ. Xem [báo cáo kiểm tra](macOS/ACCESS_AVAILABILITY_AUDIT.md).
 
-## Tài liệu
+**Commit/push GitHub không deploy backend, cập nhật database hoặc cài app Mac.** Không tự động upload IPA/TestFlight từ CI.
 
-- [Kiến trúc và dữ liệu](docs/ARCHITECTURE.md)
-- [Hợp đồng API](docs/API.md)
-- [Triển khai, sao lưu, rollback](docs/DEPLOYMENT.md)
-- [Quản lý secret và file không đưa lên Git](SECURITY.md)
-- [Kiểm thử và giới hạn](docs/VALIDATION.md)
-- [Nguồn mã đã khôi phục và phần còn thiếu](docs/RECOVERY.md)
+## Tài liệu và giấy phép
 
-Push repository này lên GitHub **không cập nhật bản cloud đang chạy**. Triển khai là bước riêng.
+- [Hướng dẫn GameAccess Studio](macOS/README.md)
+- [Mã ký upstream và giấy phép GPL-3.0](macOS/UPSTREAM.md)
+- [Backend API](docs/API.md)
+- [Triển khai, sao lưu và rollback](docs/DEPLOYMENT.md)
+- [Quản lý secret](SECURITY.md)
+- [Nguồn mã khôi phục và phần bổ sung](docs/RECOVERY.md)
