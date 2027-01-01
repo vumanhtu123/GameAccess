@@ -1,6 +1,6 @@
 # GameAccess
 
-GameAccess Studio **0.9.5 (46)** là dịch vụ nền trên Mac, điều khiển bằng web qua Tailscale để tải, tiêm file, ký IPA và quản lý quyền sử dụng game. Mọi file được xử lý trực tiếp trên Mac; điện thoại chỉ gửi lệnh. Không cần tài khoản đăng nhập GameAccess.
+GameAccess Studio **0.9.6 (47)** là dịch vụ nền trên Mac, điều khiển bằng web qua Tailscale để tải, tiêm file, ký IPA và quản lý quyền sử dụng game. Mọi file được xử lý trực tiếp trên Mac; điện thoại chỉ gửi lệnh. Không cần tài khoản đăng nhập GameAccess.
 
 Phần ký dùng mã gốc [iOS App Signer](https://github.com/DanTheMan827/ios-app-signer), được cố định tại commit `ec11473fba2a693d2638d6225fba1873a961cdbb`. Xem [nguồn gốc và giấy phép](macOS/UPSTREAM.md).
 
@@ -8,6 +8,7 @@ Phần ký dùng mã gốc [iOS App Signer](https://github.com/DanTheMan827/ios-
 
 - **Chỉ ký IPA** hoặc **tiêm dylib/framework/resource rồi ký**; có thể tự nhúng `GameAccess.framework` để quản lý game. Bundle ID tự lấy theo provisioning profile; có Version, Build, App Display Name, entitlements, Ignore PlugIns và tùy chọn get-task-allow.
 - **Ký 1 bản hoặc 5 bản liên tiếp**: giữ Version, tăng Build +1, lưu từng IPA riêng; tự chuẩn bị lô đủ 5 IPA. Verify 1 IPA đại diện sau khi đối chiếu 5 bản chỉ khác Build và chữ ký, đọc lỗi/cảnh báo rồi xác nhận một lần để gửi tuần tự toàn bộ bản còn lại. Giữ kết quả riêng, bỏ qua bản đã gửi và không tự gửi lại kết quả chưa rõ.
+- **Gửi 1 IPA qua Telegram**: chọn file có sẵn trên Mac, kiểm tra `@username` và tên người nhận, xác nhận riêng rồi theo dõi tiến độ gửi trực tiếp từ Mac. Xem [hướng dẫn](macOS/TELEGRAM_SEND_0.9.6.md).
 - **Một game — một Game ID — một key**: Update giữ key gốc và một dòng history. Đổi tên history, khóa/mở và xóa game từ web; xóa history đồng thời thu hồi quyền game.
 - **Hạn 90 ngày từ lúc build/ký thành công**: bản cập nhật thay ngày bắt đầu và hạn của game, không tạo game/key mới. Đây là hạn quản lý GameAccess, không đọc hoặc thay đổi hạn TestFlight do Apple quản lý.
 - **Duyệt IPA → Verify → xem lỗi/cảnh báo → xác nhận Upload**. Verify dùng Apple altool; sau xác nhận riêng, upload dùng công cụ Transporter/Aspera chính thức ở nền. Warning không chặn upload sau khi được chấp nhận; error vẫn chặn. Đối chiếu Version, Build, Bundle ID và SHA-256 trước khi gửi; không tự upload hoặc gửi lại khi kết quả chưa rõ.
@@ -113,3 +114,5 @@ Backend cloud hoạt động độc lập với Mac/Tailscale/Keychain; Mac cầ
 - [Triển khai, sao lưu và rollback](docs/DEPLOYMENT.md)
 - [Quản lý secret](SECURITY.md)
 - [Nguồn mã khôi phục và phần bổ sung](docs/RECOVERY.md)
+
+Đánh giá quy mô: [5.000–10.000 người dùng](docs/CAPACITY_5000_10000.md), phân biệt lưu lượng trung bình, đợt mở game đồng thời và giới hạn hosting chưa được xác minh.

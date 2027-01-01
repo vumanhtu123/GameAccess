@@ -44,7 +44,7 @@ import UniformTypeIdentifiers
     var signingGameKey:(String,Bool)throws->String = {try Secrets.gameKey($0,create:$1)}
     var writeWebAdminSecret:(String)throws->Void = {try Secrets.write("api.admin",$0)}
     @Published var batchWorking=false
-    var operationActive:Bool {busy || batchWorking}
+    var operationActive:Bool {busy || batchWorking || telegram.uploading || telegram.preparingExport}
     @Published var busy = false
     @Published var status = "Sẵn sàng"
     @Published var logs: [String] = []
@@ -160,10 +160,13 @@ import UniformTypeIdentifiers
         paths += catalog.games.filter{!$0.deleted && !$0.isExpired}.flatMap{($0.signedArtifacts ?? []).map(\.outputPath)}
         paths += [ipaPath,selectedSource?.path ?? "",catalog.ipaReview?.sourcePath ?? ""]
         paths += files.map(\.path)
+        paths += telegram.protectedUploads
+        paths += [telegram.exportSelection?.path ?? ""]
         return Set(paths.filter{!$0.isEmpty}.map{URL(fileURLWithPath:$0).standardizedFileURL.resolvingSymlinksInPath().path})
     }
     private var cleanupDirectories:[String] {
         var directories=[inputCache?.path ?? ""]
+        directories += telegram.protectedUploads.map{URL(fileURLWithPath:$0).deletingLastPathComponent().path}
         // CLI work is serialized by busy. Only the currently reviewed package
         // can still be used; retired snapshots must be eligible for cleanup.
         if let review=catalog.ipaReview {
@@ -183,7 +186,7 @@ import UniformTypeIdentifiers
         let paths=cleanupPaths,directories=cleanupDirectories,trash=cleanupTrash
         let work=store.directory.appendingPathComponent("Work").standardizedFileURL.path
         let reviews=store.directory.appendingPathComponent("Transporter Reviews").standardizedFileURL.path
-        let candidates=[cleanupDefaultOutputDirectory.path,catalog.settings.outputDirectory,telegram.downloadRoot.path,work,reviews].filter{!$0.isEmpty}
+        let candidates=[cleanupDefaultOutputDirectory.path,catalog.settings.outputDirectory,telegram.downloadRoot.path,telegram.outgoingRoot.path,work,reviews].filter{!$0.isEmpty}
         // Always scan the dedicated GameAccess output, even when the user has
         // selected Downloads itself as output. Never recursively sweep Downloads.
         // Other roots are configured output and this app's own cache folders.
@@ -194,7 +197,7 @@ import UniformTypeIdentifiers
             do {
                 let requested=URL(fileURLWithPath:value).standardizedFileURL
                 if broad.contains(requested.path) || requested.pathComponents.count<=3 {skippedFolders.append(requested.path);continue}
-                let url=value==work || value==reviews || value==telegram.downloadRoot.path || value==cleanupDefaultOutputDirectory.path ? requested:try MacFileBrowser.resolve(value)
+                let url=value==work || value==reviews || value==telegram.downloadRoot.path || value==telegram.outgoingRoot.path || value==cleanupDefaultOutputDirectory.path ? requested:try MacFileBrowser.resolve(value)
                 guard !broad.contains(url.path),url.pathComponents.count>3 else{throw StudioError("Bỏ qua thư mục quá rộng: \(url.path)")}
                 var directory:ObjCBool=false
                 guard FileManager.default.fileExists(atPath:url.path,isDirectory:&directory) else{continue}
@@ -224,14 +227,15 @@ import UniformTypeIdentifiers
                 return result
             }.value
             var issues=result.errors
-            var clearedDownloads=0
+            var clearedDownloads=0,clearedUploads=0
             do{clearedDownloads=try telegram.clearFinishedDownloads(cleanedPaths:Set(result.moved))}catch{issues.append("Chưa dọn được tiến độ Telegram: \(error.localizedDescription)")}
+            do{clearedUploads=try telegram.clearFinishedUploads()}catch{issues.append("Chưa dọn được tiến độ gửi Telegram: \(error.localizedDescription)")}
             logs=[]
             if catalog.signingBatch != nil {
                 catalog.signingBatch=nil
                 do{try persist()}catch{issues.append("Chưa lưu được việc xóa tiến độ: \(error.localizedDescription)")}
             }
-            cleanupMessage="Đã chuyển \(result.moved.count) IPA cũ vào Thùng rác (\(ByteCountFormatter.string(fromByteCount:result.bytes,countStyle:.file))) và xóa tiến độ hiển thị cùng \(clearedDownloads) mục tải xong trên Telegram."
+            cleanupMessage="Đã chuyển \(result.moved.count) IPA cũ vào Thùng rác (\(ByteCountFormatter.string(fromByteCount:result.bytes,countStyle:.file))) và xóa tiến độ hiển thị cùng \(clearedDownloads) mục tải xong trên Telegram, \(clearedUploads) mục gửi đã kết thúc."
             cleanupMessage += "\nĐã quét: "+roots.map(\.path).joined(separator:"; ")+"."
             cleanupMessage += "\nGiữ IPA mới nhất của game, các bản trong lô hiện tại, đầu vào đang dùng và bản duyệt hiện tại."
             if !skipped.isEmpty {cleanupMessage += "\nKhông quét toàn bộ thư mục quá rộng: "+skipped.joined(separator:"; ")+". Thư mục GameAccess riêng vẫn được quét."}

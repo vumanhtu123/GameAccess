@@ -4,7 +4,7 @@ import AppKit
 @MainActor final class RemoteControl {
     weak var state:StudioState?
     let server:RemoteHTTPServer
-    static let uiRevision=18
+    static let uiRevision=19
     static var appVersion:String {Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""}
     private let csrf=UUID().uuidString+UUID().uuidString
     private var commands:[String]=[]
@@ -150,6 +150,16 @@ import AppKit
             case "telegram_saved":
                 guard state.telegram.ready else{throw StudioError("Liên kết Telegram một lần trên Mac trước.")}
                 state.telegram.refreshSaved()
+            case "telegram_select_ipa":
+                let file=try MacFileBrowser.resolve(body["path"] as? String ?? "")
+                guard file.pathExtension.lowercased()=="ipa" else{throw StudioError("Chỉ chọn một file IPA trên Mac để gửi Telegram.")}
+                try state.telegram.selectExportFile(file,inspect:{url in
+                    let metadata=try IPAMetadata.read(url)
+                    guard !metadata.isExtension else{throw StudioError("Chọn IPA của app chính.")}
+                    return (metadata.version,metadata.build)
+                })
+            case "telegram_resolve_recipient":try state.telegram.resolveRecipient(body["username"] as? String ?? "")
+            case "telegram_send_ipa":try state.telegram.sendSelectedIPA(selectionID:body["selectionID"] as? String ?? "",sha256:body["sha256"] as? String ?? "",recipientID:body["recipientID"] as? String ?? "",username:body["username"] as? String ?? "",confirmed:body["confirmed"] as? Bool==true)
             case "telegram_link":try state.telegram.downloadLink(body["link"] as? String ?? "")
             case "telegram_download":try state.telegram.downloadCandidate(body["id"] as? String ?? "")
             case "telegram_pause":try state.telegram.pause(body["id"] as? String ?? "")

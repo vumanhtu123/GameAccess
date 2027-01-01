@@ -77,6 +77,10 @@ private final class TDLibrary:@unchecked Sendable {
                 else if message.contains("PHONE_CODE") {reason="Mã đăng nhập Telegram không đúng hoặc đã hết hạn."}
                 else if message.contains("PASSWORD_HASH_INVALID") {reason="Mật khẩu xác minh hai bước Telegram không đúng."}
                 else if message.contains("API_ID") {reason="API ID/API hash Telegram không được chấp nhận."}
+                else if message.contains("USERNAME") {reason="Không tìm thấy username Telegram này hoặc username không hợp lệ."}
+                else if message.contains("PRIVACY") || message.contains("BLOCKED") || message.contains("WRITE_FORBIDDEN") {reason="Không gửi được tới người nhận do quyền riêng tư, chặn tin nhắn hoặc thiếu quyền gửi."}
+                else if message.contains("FILE_TOO_BIG") || message.contains("FILE_PARTS_INVALID") {reason="IPA vượt giới hạn file của tài khoản Telegram."}
+                else if message.contains("PAYMENT") || message.contains("STARS") {reason="Người nhận yêu cầu điều kiện nhắn tin có phí. GameAccess không tự chi Telegram Stars."}
                 else if message.contains("MESSAGE") || message.contains("CHANNEL") {reason="Không đọc được tin nhắn. Kiểm tra liên kết và quyền truy cập nhóm/kênh của tài khoản Telegram."}
                 else {reason="Telegram trả lỗi \(code). Kiểm tra kết nối hoặc thông tin nhập rồi thử lại."}
                 continuation.resume(throwing:StudioError(reason))

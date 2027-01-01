@@ -305,6 +305,18 @@ extension AppDelegate {
                 precondition(state.editingID==fixture.id && state.formID != updateForm && state.catalog.games.count==1)
                 precondition(state.catalog.games[0].locked && state.catalog.games[0].expiresAt==fixture.expiresAt)
                 print("PASS: real downloaded IPA can be selected over HTTP for Update without replacing Game ID, lock, expiry or adding history")
+                let catalogBeforeTelegramExport=try Data(contentsOf:store.file)
+                let selectionResponse=try await command("telegram_select_ipa",["path":tgIPA.path]);precondition(selectionResponse.0==202)
+                for _ in 0..<150 where telegram.preparingExport {try await Task.sleep(nanoseconds:20_000_000)}
+                precondition(telegram.exportSelection?.version=="1.0" && telegram.exportSelection?.build=="1" && telegram.exportSelection?.path==tgIPA.path)
+                let exportDTO=(try await fetch("/api/state")).1["telegram"] as! [String:Any]
+                precondition((exportDTO["selection"] as? [String:Any])?["sha256"] as? String==telegram.exportSelection?.sha256)
+                try await expectStatus("telegram_select_ipa",["path":"/etc/passwd"],400)
+                try await expectStatus("telegram_send_ipa",["selectionID":telegram.exportSelection!.id,"sha256":telegram.exportSelection!.sha256,"confirmed":true],400)
+                let catalogAfterTelegramExport=try Data(contentsOf:store.file)
+                precondition(!telegram.uploading && telegram.uploads.isEmpty && catalogAfterTelegramExport==catalogBeforeTelegramExport)
+                telegram.exportSelection=nil
+                print("PASS: HTTP selects exactly one real Mac IPA for Telegram with Version/Build/hash, rejects unauthorized paths or unresolved sends, and preserves signing history and keys")
                 let originalGame=state.catalog.games[0]
                 var review=IPAReview(gameID:originalGame.id,gameName:originalGame.name,sourcePath:originalGame.outputPath,fileName:"mock-handoff.ipa",
                                      version:originalGame.signedVersion,build:originalGame.signedBuild,bundleID:originalGame.bundleID,buildID:originalGame.releaseID ?? "",bytes:16,sha256:"",builtAt:originalGame.builtAt)
@@ -738,7 +750,7 @@ extension AppDelegate {
                 _ = try await command("verify_delivery_batch",["gameID":reuseGame.id,"batchID":state.catalog.games[reuseIndex].deliveryBatch!.id,"confirmed":true]);try await waitDelivery()
                 precondition(verifiedBuilds.count==callsBeforeReuse && state.catalog.games[reuseIndex].deliveryBatch!.deliverable(credentialID:batchCredentials.id).count==4)
                 print("PASS: representative proof persists and binds exact hashes/account/receipt; altered clone rejected before Apple; successful receipt reused without a new Verify")
-                print("Remote workflow: 31 integration groups passed; no real games, Apple uploads, Keychain, login items or user files changed")
+                print("Remote workflow: 32 integration groups passed; no real games, Apple uploads, Keychain, login items or user files changed")
                 try? FileManager.default.removeItem(at:fileRoot)
                 exit(0)
             }catch{try? FileManager.default.removeItem(at:fileRoot);fputs("Remote workflow failed: \(error.localizedDescription)\n",stderr);exit(1)}

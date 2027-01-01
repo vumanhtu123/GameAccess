@@ -20,7 +20,7 @@ struct TelegramPane:View {
                     VStack(alignment:.leading,spacing:12){
                         TextField("https://t.me/tenkenh/123 hoặc https://t.me/c/123/456",text:$link).textFieldStyle(.roundedBorder)
                         Button("Mac tải IPA từ liên kết"){do{try telegram.downloadLink(link)}catch{telegram.error=error.localizedDescription}}.buttonStyle(.borderedProminent).disabled(telegram.pending)
-                        Text("Tài khoản Telegram trên Mac phải có quyền đọc tin nhắn. Chỉ nhận file IPA; không tự tham gia nhóm hoặc gửi tin nhắn.").font(.caption).foregroundColor(.secondary)
+                        Text("Tài khoản Telegram trên Mac phải có quyền đọc tin nhắn. Chỉ tải khi bạn chọn IPA. Gửi IPA từ Mac cần xác nhận riêng trên web.").font(.caption).foregroundColor(.secondary)
                     }.padding(10)
                 }
                 GroupBox("IPA trong Tin nhắn đã lưu") {

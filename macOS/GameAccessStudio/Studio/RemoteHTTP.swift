@@ -173,6 +173,7 @@ enum MacFileBrowser {
             let selectable:Bool
             switch kind {
             case "input":selectable=InputArchive.extensions.contains(ext)
+            case "telegramIPA":selectable=ext=="ipa"
             case "profile":selectable=ext=="mobileprovision"
             case "inject":selectable=["dylib","framework"].contains(ext)
             case "entitlements":selectable=["entitlements","plist"].contains(ext)

@@ -1,6 +1,6 @@
 # GameAccess Studio cho macOS
 
-**Bản hiện tại: 0.9.5 (46)** · Web revision **18** · Runtime iOS **1.2.0 (5)**.
+**Bản hiện tại: 0.9.6 (47)** · Web revision **19** · Runtime iOS **1.2.0 (5)**.
 
 Dịch vụ nền trên Mac để thao tác qua web Tailscale: tải IPA trực tiếp từ Telegram, tiêm file, ký, quản lý game và gửi IPA qua công cụ chính thức của Apple. Không cần đăng nhập GameAccess; Telegram/Apple có kết nối riêng khi sử dụng. Điện thoại chỉ gửi lệnh, file và công việc xử lý nằm trên Mac.
 
@@ -32,6 +32,10 @@ Khi nhúng GameAccess, runtime yêu cầu iOS 15+ và bản sao đầu vào có 
 Trong **Ký IPA → Nơi lưu kết quả → Số bản ký**, chọn **5 bản liên tiếp · Build +1**. Giữ nguyên Version, dùng Build là số nguyên dương, ví dụ `100` tạo `100`, `101`, `102`, `103`, `104`. Tên đầu ra `Game.ipa` tạo các file `Game-b100.ipa` … `Game-b104.ipa`.
 
 Mac chạy tuần tự dù điện thoại rời trang. Một lô giữ cùng Game ID/key, profile, chứng chỉ, tùy chọn ký và cấu hình tiêm. Nếu ký hoặc đồng bộ backend lỗi, dừng lô và giữ IPA đã hoàn tất. Không tự chạy lại lô sau khi khởi động lại dịch vụ. Sau khi ký đủ 5 bản, mở **Kiểm tra IPA → Lô 5 IPA**, Verify 1 IPA đại diện, xem lỗi/cảnh báo rồi xác nhận upload toàn bộ danh sách còn lại. Trong History có nút **Duyệt lô 5 IPA**; từng Build vẫn có kết quả riêng. Bản đã gửi được bỏ qua, kết quả chưa rõ không tự gửi lại. Xem [Verify đại diện và upload cả lô](BATCH_VERIFY_0.9.5.md). Xem [chi tiết lô ký](BATCH_SIGNING_0.9.1.md).
+
+## Gửi một IPA qua Telegram
+
+Trong tab **Telegram**, chọn **Gửi IPA từ Mac**. Chọn một file IPA có sẵn trên Mac, kiểm tra `@username` và tên người nhận, rồi xác nhận gửi đúng một file. Mac gửi trực tiếp và báo tiến độ/kết quả; không tự gửi sau khi ký hoặc gửi cả lô. Xem [hướng dẫn 0.9.6](TELEGRAM_SEND_0.9.6.md).
 
 ## History, key và hạn dùng
 

@@ -1,4 +1,77 @@
 import Foundation
+import CryptoKit
+
+struct TelegramRecipient:Codable,Equatable,Identifiable {
+    var id=UUID().uuidString
+    var username:String
+    var title:String
+    var chatID:Int64
+    var userID:Int64
+    var accountID:Int64
+    var resolvedAt=Date()
+    var dto:[String:Any] {["id":id,"username":username,"title":title]}
+}
+struct TelegramExportFile {
+    var gameID:String
+    var artifactID:String
+    var path:String
+    var fileName:String
+    var bytes:Int64
+    var sha256:String
+    var caption:String
+}
+struct TelegramFileSelection:Equatable,Identifiable {
+    var id=UUID().uuidString
+    var path:String
+    var fileName:String
+    var bytes:Int64
+    var sha256:String
+    var version:String
+    var build:String
+    var dto:[String:Any] {["id":id,"path":path,"name":fileName,"bytes":bytes,"sha256":sha256,"version":version,"build":build]}
+}
+struct TelegramUpload:Codable,Identifiable {
+    var id=UUID().uuidString
+    var batchID:String
+    var gameID:String
+    var artifactID:String
+    var path:String
+    var fileName:String
+    var bytes:Int64
+    var sha256:String
+    var caption:String
+    var recipient:TelegramRecipient
+    var state="queued"
+    var transferred:Int64=0
+    var fileID:Int?
+    var messageID:Int64?
+    var message="Chờ gửi IPA từ Mac…"
+    var updatedAt=Date()
+    var dto:[String:Any] {["id":id,"name":fileName,"bytes":bytes,"transferred":transferred,"state":state,"message":message,"username":recipient.username,"recipient":recipient.title,"updatedAt":updatedAt.timeIntervalSince1970]}
+}
+enum TelegramExportRules {
+    static func username(_ raw:String)throws->String {
+        var value=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        if value.hasPrefix("@") {value.removeFirst()}
+        guard value.range(of:"^[A-Za-z][A-Za-z0-9_]{3,31}$",options:.regularExpression) != nil else{throw StudioError("Nhập username Telegram hợp lệ, ví dụ @atus176; không dùng số điện thoại hoặc liên kết tin nhắn.")}
+        return value.lowercased()
+    }
+    static func digest(_ url:URL)throws->String {
+        let handle=try FileHandle(forReadingFrom:url);defer{try? handle.close()}
+        var hash=SHA256()
+        while let data=try handle.read(upToCount:1024*1024),!data.isEmpty {hash.update(data:data)}
+        return hash.finalize().map{String(format:"%02x",$0)}.joined()
+    }
+    static func validate(_ file:TelegramExportFile,in root:URL)throws->URL {
+        let url=try TelegramRules.safeFile(URL(fileURLWithPath:file.path),in:root)
+        guard try TelegramRules.name(file.fileName)==url.lastPathComponent,file.bytes>0,file.bytes<=TelegramRules.maximumBytes,
+              (try FileManager.default.attributesOfItem(atPath:url.path)[.size] as? NSNumber)?.int64Value==file.bytes,
+              file.sha256.count==64,try digest(url)==file.sha256 else{throw StudioError("IPA gửi Telegram đã thay đổi hoặc không còn khớp bản đã ký.")}
+        let handle=try FileHandle(forReadingFrom:url);defer{try? handle.close()}
+        guard try handle.read(upToCount:4)==Data([0x50,0x4b,0x03,0x04]) else{throw StudioError("Đầu ra gửi Telegram phải là IPA hợp lệ.")}
+        return url
+    }
+}
 
 struct TelegramCredentials:Codable {
     var apiID:Int

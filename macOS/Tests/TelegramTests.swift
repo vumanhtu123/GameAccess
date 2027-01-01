@@ -13,6 +13,10 @@ private func fatalError(_ message:String,file:StaticString=#fileID,line:UInt=#li
     var update:(([String:Any])->Void)?
     var message:[String:Any]=[:]
     var file:[String:Any]=[:]
+    var targetID:Int64=456
+    var senderID:Int64=123
+    var resolvedName="fixtureuser"
+    var sendThrows=false
     var protected=false
     var calls:[[String:Any]]=[]
     func request(_ input:[String:Any]) async throws ->[String:Any] {
@@ -25,7 +29,12 @@ private func fatalError(_ message:String,file:StaticString=#fileID,line:UInt=#li
         case "getAuthorizationState":return ["@type":"authorizationStateWaitPhoneNumber"]
         case "setAuthenticationPhoneNumber","checkAuthenticationCode","checkAuthenticationPassword","setAuthenticationEmailAddress","checkAuthenticationEmailCode":return ["@type":"ok"]
         case "cancelDownloadFile":return ["@type":"ok"]
-        case "getMe":return ["id":123]
+        case "getMe":return ["id":senderID,"is_premium":false]
+        case "searchPublicChat":resolvedName=input["username"] as? String ?? "";return ["id":targetID,"title":"Fixture Recipient","type":["@type":"chatTypePrivate","user_id":targetID]]
+        case "getUser":return ["id":targetID,"usernames":["active_usernames":[resolvedName]]]
+        case "sendMessage":
+            if sendThrows {throw StudioError("Fixture connection lost after submitting")}
+            return ["id":Int64(-999),"chat_id":targetID,"sending_state":["@type":"messageSendingStatePending"],"content":["@type":"messageDocument","document":["document":["id":77]]]]
         case "createPrivateChat":return ["id":123]
         case "getChatHistory":return ["messages":[message]]
         default:throw StudioError("Unexpected test Telegram request")
@@ -138,6 +147,81 @@ private func fatalError(_ message:String,file:StaticString=#fileID,line:UInt=#li
         for value in ["+84901234567","654321","fixture-two-step-secret",String(repeating:"ab",count:16),"qrLink"] {precondition(!authDTO.contains(value))}
         precondition(web.code.isEmpty && web.password.isEmpty)
         print("PASS: web Telegram setup/auth validates phase and inputs, stores through Keychain writer, clears transient secrets and never returns credentials/phone/code/password/QR in snapshots")
+        let senderFake=FakeTelegram(),sender=TelegramService(root:root.appendingPathComponent("Sender"),loadSecrets:false,transportOverride:senderFake)
+        let exportFile=root.appendingPathComponent("Pick one.ipa")
+        try (Data([0x50,0x4b,0x03,0x04])+Data("Synthetic IPA sender test".utf8)).write(to:exportFile)
+        for bad in ["https://t.me/name/1","@bad name","12345","../bad"] {rejected{_ = try TelegramExportRules.username(bad)}}
+        try sender.selectExportFile(exportFile,inspect:{_ in ("1.0","100")});try await settle{!sender.preparingExport}
+        precondition(sender.exportSelection != nil && senderFake.calls.isEmpty)
+        try sender.resolveRecipient("@FixtureUser");try await settle{!sender.working}
+        let selection=sender.exportSelection!,recipient=sender.recipient!
+        precondition(recipient.username=="fixtureuser" && recipient.title=="Fixture Recipient" && !senderFake.calls.contains{$0["@type"] as? String=="sendMessage"})
+        func confirm(_ service:TelegramService,_ s:TelegramFileSelection,_ r:TelegramRecipient,_ consent:Bool=true)throws {
+            try service.sendSelectedIPA(selectionID:s.id,sha256:s.sha256,recipientID:r.id,username:r.username,confirmed:consent)
+        }
+        rejected{try confirm(sender,selection,recipient,false)}
+        rejected{try sender.sendSelectedIPA(selectionID:selection.id,sha256:String(repeating:"0",count:64),recipientID:recipient.id,username:recipient.username,confirmed:true)}
+        rejected{try sender.sendSelectedIPA(selectionID:selection.id,sha256:selection.sha256,recipientID:recipient.id,username:"differentuser",confirmed:true)}
+        try confirm(sender,selection,recipient);try await settle{sender.uploads.last?.state=="uploading"}
+        precondition(sender.uploading && sender.blocksCleanup && sender.pending)
+        rejected{try confirm(sender,selection,recipient)}
+        rejected{_ = try sender.clearFinishedUploads()}
+        let sends=senderFake.calls.filter{$0["@type"] as? String=="sendMessage"};precondition(sends.count==1)
+        let content=sends[0]["input_message_content"] as! [String:Any],input=content["document"] as! [String:Any]
+        let frozen=URL(fileURLWithPath:input["path"] as! String)
+        precondition(content["@type"] as? String=="inputMessageDocument" && input["@type"] as? String=="inputFileLocal" && (try? Data(contentsOf:frozen))==(try? Data(contentsOf:exportFile)))
+        precondition((sends[0]["options"] as? [String:Any])?["paid_message_star_count"] as? Int==0)
+        senderFake.update?(["@type":"updateFile","file":["id":77,"remote":["uploaded_size":10,"is_uploading_completed":false]]])
+        precondition(sender.uploads.last?.transferred==10)
+        senderFake.update?(["@type":"updateFile","file":["id":77,"remote":["uploaded_size":selection.bytes,"is_uploading_completed":true]]])
+        precondition(sender.uploads.last?.state=="uploading","Upload bytes are not proof of message delivery")
+        senderFake.update?(["@type":"updateMessageSendSucceeded","old_message_id":Int64(-999),"message":["id":1000,"chat_id":Int64(999)]])
+        precondition(sender.uploads.last?.state=="uploading")
+        senderFake.update?(["@type":"updateMessageSendSucceeded","old_message_id":Int64(-999),"message":["id":1000,"chat_id":recipient.chatID]])
+        try await settle{!sender.uploading}
+        precondition(sender.uploads.last?.state=="sent" && sender.uploads.last?.transferred==selection.bytes)
+        rejected{try confirm(sender,selection,recipient)}
+        let sentRestart=TelegramService(root:sender.root,loadSecrets:false,transportOverride:senderFake)
+        precondition(sentRestart.uploads.last?.state=="sent" && sentRestart.exportSelection==nil && sentRestart.recipient==nil && !sentRestart.uploading)
+        print("PASS: choosing IPA/resolving username sends nothing; exact separate consent sends one frozen document, reports progress, waits for server message acknowledgement, prevents duplicate clicks and survives restart")
+        // Username ownership is checked again immediately before sending.
+        let changedFake=FakeTelegram(),changed=TelegramService(root:root.appendingPathComponent("ChangedRecipient"),loadSecrets:false,transportOverride:changedFake)
+        try changed.selectExportFile(exportFile,inspect:{_ in ("1","1")});try await settle{!changed.preparingExport}
+        try changed.resolveRecipient("fixtureuser");try await settle{!changed.working}
+        let originalRecipient=changed.recipient!;changedFake.targetID=888
+        try confirm(changed,changed.exportSelection!,originalRecipient);try await settle{!changed.uploading}
+        precondition(changed.uploads.last?.state=="failed" && !changedFake.calls.contains{$0["@type"] as? String=="sendMessage"})
+        let alteredFake=FakeTelegram(),altered=TelegramService(root:root.appendingPathComponent("AlteredFile"),loadSecrets:false,transportOverride:alteredFake)
+        try altered.selectExportFile(exportFile,inspect:{_ in ("1","1")});try await settle{!altered.preparingExport}
+        try altered.resolveRecipient("fixtureuser");try await settle{!altered.working}
+        try Data("changed after preview".utf8).write(to:exportFile)
+        try confirm(altered,altered.exportSelection!,altered.recipient!);try await settle{!altered.uploading}
+        precondition(altered.uploads.last?.state=="failed" && !alteredFake.calls.contains{$0["@type"] as? String=="sendMessage"})
+        var oversizedSelection=altered.exportSelection!;oversizedSelection.bytes=2*1024*1024*1024+1;altered.exportSelection=oversizedSelection
+        try confirm(altered,oversizedSelection,altered.recipient!);try await settle{!altered.uploading}
+        precondition(altered.uploads.last?.state=="failed" && altered.error.contains("2 GB") && !alteredFake.calls.contains{$0["@type"] as? String=="sendMessage"})
+        print("PASS: reassigned username, changed IPA and oversized non-Premium file reject before sendMessage; source file is never modified by the sender")
+        try (Data([0x50,0x4b,0x03,0x04])+Data("Restored synthetic IPA".utf8)).write(to:exportFile)
+        let failureFake=FakeTelegram(),failure=TelegramService(root:root.appendingPathComponent("SendFailure"),loadSecrets:false,transportOverride:failureFake)
+        try failure.selectExportFile(exportFile,inspect:{_ in ("1","1")});try await settle{!failure.preparingExport}
+        try failure.resolveRecipient("fixtureuser");try await settle{!failure.working}
+        try confirm(failure,failure.exportSelection!,failure.recipient!);try await settle{failure.uploads.last?.state=="uploading"}
+        failureFake.update?(["@type":"updateMessageSendFailed","old_message_id":Int64(-999),"message":["id":-999,"chat_id":Int64(456)],"error":["code":403,"message":"fixture private error"]])
+        try await settle{!failure.uploading};precondition(failure.uploads.last?.state=="failed" && failure.error.contains("403"))
+        let ambiguousFake=FakeTelegram();ambiguousFake.sendThrows=true
+        let ambiguous=TelegramService(root:root.appendingPathComponent("UncertainSend"),loadSecrets:false,transportOverride:ambiguousFake)
+        try ambiguous.selectExportFile(exportFile,inspect:{_ in ("1","1")});try await settle{!ambiguous.preparingExport}
+        try ambiguous.resolveRecipient("fixtureuser");try await settle{!ambiguous.working}
+        try confirm(ambiguous,ambiguous.exportSelection!,ambiguous.recipient!);try await settle{!ambiguous.uploading}
+        precondition(ambiguous.uploads.last?.state=="attention" && ambiguous.protectedUploads.count==1)
+        rejected{try confirm(ambiguous,ambiguous.exportSelection!,ambiguous.recipient!)}
+        let callsBefore=ambiguousFake.calls.count
+        let uncertainRestart=TelegramService(root:ambiguous.root,loadSecrets:false,transportOverride:ambiguousFake)
+        precondition(uncertainRestart.uploads.last?.state=="attention" && !uncertainRestart.uploading && ambiguousFake.calls.count==callsBefore)
+        let senderDTO=String(decoding:try JSONSerialization.data(withJSONObject:sender.snapshot),as:UTF8.self)
+        for secret in ["databaseKey","apiHash","private error"] {precondition(!senderDTO.contains(secret))}
+        let clearedSent=try sender.clearFinishedUploads();precondition(clearedSent==1 && sender.uploads.isEmpty && FileManager.default.fileExists(atPath:exportFile.path))
+        print("PASS: Telegram failure is visible, ambiguous submission never retries, restart never resumes, uncertain files stay protected, finished progress clears without deleting the original")
         let lib=URL(fileURLWithPath:CommandLine.arguments[2])
         let td=try TelegramClient(libraryURL:lib)
         let version=try await td.request(["@type":"getOption","name":"version"])
@@ -147,6 +231,6 @@ private func fatalError(_ message:String,file:StaticString=#fileID,line:UInt=#li
         td.close()
         try await Task.sleep(nanoseconds:200_000_000)
         print("PASS: real TDLib loads, responds and closes without Telegram credentials or network authorization")
-        print("Telegram: 8 groups passed. Sparse fixture is not a real bandwidth test or a signed app.")
+        print("Telegram: 11 groups passed. Sparse fixture is not a real bandwidth test or a signed app.")
     }
 }

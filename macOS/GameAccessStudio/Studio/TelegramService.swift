@@ -18,6 +18,16 @@ import Security
     @Published var candidates:[TelegramIPA]=[]
     @Published var downloads:[TelegramDownload]=[]
     @Published var connection=""
+    @Published var recipient:TelegramRecipient?
+    @Published var exportSelection:TelegramFileSelection?
+    @Published var uploads:[TelegramUpload]=[]
+    @Published var preparingExport=false
+    @Published var uploading=false
+    private var uploadsLoaded=true
+    private var sendWaiter:(String,CheckedContinuation<Void,Error>)?
+    private var sendTimeout:Task<Void,Never>?
+    private var earlySendUpdates:[[String:Any]]=[]
+    var sendTimeoutNanoseconds:UInt64=6*60*60*1_000_000_000
     let root:URL
     let downloadRoot:URL
     var makeTransport:()throws->TelegramTransport = {try TelegramClient()}
@@ -34,8 +44,11 @@ import Security
     var ready:Bool {phase=="ready"}
     var hasSavedConnection:Bool {credentials != nil}
     var isDownloading:Bool {downloads.contains{["downloading","finalizing"].contains($0.state)}}
-    var pending:Bool {isDownloading || working}
-    var blocksCleanup:Bool {isDownloading || (working && !loadingSavedConnection)}
+    var pending:Bool {isDownloading || working || uploading || preparingExport}
+    var blocksCleanup:Bool {isDownloading || uploading || preparingExport || (working && !loadingSavedConnection)}
+    var outgoingRoot:URL {root.appendingPathComponent("Outgoing",isDirectory:true)}
+    var uploadManifest:URL {root.appendingPathComponent("uploads.json")}
+    var protectedUploads:[String] {uploads.filter{["preparing","submitting","uploading","attention"].contains($0.state)}.map(\.path)}
     @discardableResult func clearFinishedDownloads(cleanedPaths:Set<String>)throws->Int {
         guard !blocksCleanup else{throw StudioError("Chờ Telegram hoàn tất hoặc tạm dừng tải trước khi dọn tiến độ.")}
         guard loaded else{throw StudioError("Lịch sử Telegram chưa đọc được; không ghi đè file cũ.")}
@@ -66,6 +79,14 @@ import Security
                 }
             }
         }catch{loaded=false;self.error="Không đọc được lịch sử tải Telegram; giữ nguyên dữ liệu cũ."}
+        do {
+            if FileManager.default.fileExists(atPath:uploadManifest.path) {
+                uploads=try JSONDecoder().decode([TelegramUpload].self,from:Data(contentsOf:uploadManifest))
+                for i in uploads.indices where ["queued","preparing","submitting","uploading"].contains(uploads[i].state) {
+                    uploads[i].state="attention";uploads[i].message="Dịch vụ đã khởi động lại. Kiểm tra tin nhắn Telegram trước khi gửi lại; không tự gửi lại IPA."
+                }
+            }
+        }catch{uploadsLoaded=false;self.error="Không đọc được tiến độ gửi Telegram; giữ nguyên dữ liệu cũ."}
         if let transport=transportOverride {client=transport;transport.update={[weak self] in self?.handle($0)};phase="ready"}
         if loadSecrets {working=true;loadingSavedConnection=true;Task {
             defer{working=false;loadingSavedConnection=false}
@@ -149,7 +170,8 @@ import Security
     private func handle(_ update:[String:Any]) {
         switch update["@type"] as? String {
         case "updateAuthorizationState":if let auth=update["authorization_state"] as? [String:Any] {handleAuth(auth)}
-        case "updateFile":if let file=update["file"] as? [String:Any] {handleFile(file)}
+        case "updateFile":if let file=update["file"] as? [String:Any] {handleFile(file);handleUploadFile(file)}
+        case "updateMessageSendSucceeded","updateMessageSendFailed":handleSendUpdate(update)
         case "updateConnectionState":
             let state=(update["state"] as? [String:Any])?["@type"] as? String ?? ""
             connection=state=="connectionStateReady" ? "Đã kết nối Telegram" : "Đang chờ kết nối Telegram; dữ liệu tải vẫn ở trên Mac."
@@ -167,7 +189,7 @@ import Security
             Task {
                 defer{settingParameters=false}
                 do {
-                    _ = try await client.request(["@type":"setTdlibParameters","use_test_dc":false,"database_directory":root.appendingPathComponent("Database").path,"files_directory":cache.path,"database_encryption_key":credentials.databaseKey,"use_file_database":true,"use_chat_info_database":false,"use_message_database":false,"use_secret_chats":false,"api_id":credentials.apiID,"api_hash":credentials.apiHash,"system_language_code":"vi","device_model":"GameAccess Studio Mac","system_version":ProcessInfo.processInfo.operatingSystemVersionString,"application_version":"0.5.0"])
+                    _ = try await client.request(["@type":"setTdlibParameters","use_test_dc":false,"database_directory":root.appendingPathComponent("Database").path,"files_directory":cache.path,"database_encryption_key":credentials.databaseKey,"use_file_database":true,"use_chat_info_database":false,"use_message_database":false,"use_secret_chats":false,"api_id":credentials.apiID,"api_hash":credentials.apiHash,"system_language_code":"vi","device_model":"GameAccess Studio Mac","system_version":ProcessInfo.processInfo.operatingSystemVersionString,"application_version":Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.9.6"])
                 }catch{phase="setup";self.error=error.localizedDescription}
             }
         case "authorizationStateWaitPhoneNumber":phase="phone";status="Nhập số điện thoại Telegram hoặc quét QR để liên kết tài khoản trên Mac."
@@ -177,7 +199,7 @@ import Security
         case "authorizationStateWaitEmailCode":phase="emailCode";status="Nhập mã xác minh gửi qua email."
         case "authorizationStateWaitOtherDeviceConfirmation":phase="qr";qrLink=auth["link"] as? String ?? "";status="Trên điện thoại: Telegram → Cài đặt → Thiết bị → Liên kết thiết bị, rồi quét QR trên Mac."
         case "authorizationStateReady":phase="ready";status="Sẵn sàng. Điện thoại chỉ ra lệnh; Mac tải trực tiếp từ Telegram.";code="";password="";phone="";email=""
-        case "authorizationStateClosed":phase="setup";client=nil;status="Kết nối Telegram đã đóng."
+        case "authorizationStateClosed":phase="setup";client=nil;recipient=nil;status="Kết nối Telegram đã đóng.";finishSendWaiter(error:StudioError("Kết nối Telegram đã đóng. Kiểm tra tin nhắn trước khi gửi lại."))
         case "authorizationStateClosing","authorizationStateLoggingOut":phase="closing";status="Đang đóng kết nối Telegram…"
         case "authorizationStateWaitRegistration":phase="unsupported";status="Dùng tài khoản Telegram đã có. Hoàn tất đăng ký/điều khoản trong ứng dụng Telegram chính thức."
         case "authorizationStateWaitPremiumPurchase":phase="unsupported";status="Telegram đang yêu cầu bước bổ sung. Xem và xử lý trong ứng dụng Telegram chính thức."
@@ -246,7 +268,7 @@ import Security
     }
     private func startRequest(_ resolve:@escaping (TelegramTransport) async throws ->TelegramIPA) throws {
         guard loaded,ready,let client=client else{throw StudioError("Kết nối Telegram một lần trong app Mac trước.")}
-        guard !working,!isDownloading,!fileRequestActive else{throw StudioError("Chờ tác vụ Telegram hiện tại hoặc tạm dừng file đang tải.")}
+        guard !pending,!fileRequestActive else{throw StudioError("Chờ tác vụ Telegram hiện tại hoặc tạm dừng file đang tải.")}
         working=true;fileRequestActive=true;error=""
         Task {
             defer{working=false;fileRequestActive=false}
@@ -315,8 +337,8 @@ import Security
         self.error=error.localizedDescription;updateActivity()
     }
     private func updateActivity() {
-        if isDownloading && activity==nil {activity=ProcessInfo.processInfo.beginActivity(options:[.userInitiated,.idleSystemSleepDisabled],reason:"GameAccess đang tải IPA từ Telegram trực tiếp trên Mac")}
-        if !isDownloading,let value=activity {ProcessInfo.processInfo.endActivity(value);activity=nil;bytesPerSecond=0}
+        if (isDownloading || uploading) && activity==nil {activity=ProcessInfo.processInfo.beginActivity(options:[.userInitiated,.idleSystemSleepDisabled],reason:"GameAccess đang chuyển IPA trực tiếp giữa Mac và Telegram")}
+        if !isDownloading && !uploading,let value=activity {ProcessInfo.processInfo.endActivity(value);activity=nil;bytesPerSecond=0}
     }
     func completedFile(_ id:String) throws ->URL {
         guard let job=downloads.first(where:{$0.id==id && $0.state=="complete"}) else{throw StudioError("Chỉ chọn IPA đã tải xong trên Mac.")}
@@ -325,6 +347,172 @@ import Security
         return url
     }
     var snapshot:[String:Any] {
-        ["ready":ready,"phase":phase,"hasSavedConnection":hasSavedConnection,"status":status,"error":error,"working":working,"loadingConnection":loadingSavedConnection,"downloading":isDownloading,"connection":connection,"bytesPerSecond":bytesPerSecond,"folder":downloadRoot.path,"files":candidates.map(\.dto),"downloads":downloads.map(\.dto)]
+        ["ready":ready,"phase":phase,"hasSavedConnection":hasSavedConnection,"status":status,"error":error,"working":working,"loadingConnection":loadingSavedConnection,"downloading":isDownloading,"connection":connection,"bytesPerSecond":bytesPerSecond,"folder":downloadRoot.path,"files":candidates.map(\.dto),"downloads":downloads.map(\.dto),"recipient":recipient?.dto ?? [:],"selection":exportSelection?.dto ?? [:],"preparingExport":preparingExport,"uploading":uploading,"uploads":uploads.suffix(30).reversed().map(\.dto)]
+    }
+}
+
+extension TelegramService {
+    private func saveUploads()throws {
+        guard uploadsLoaded else{throw StudioError("Tiến độ gửi Telegram chưa đọc được; không ghi đè dữ liệu cũ.")}
+        try JSONEncoder().encode(uploads).write(to:uploadManifest,options:.atomic)
+        try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:uploadManifest.path)
+    }
+    func selectExportFile(_ url:URL,inspect:@escaping(URL)throws->(String,String))throws {
+        guard !pending else{throw StudioError("Chờ tác vụ Telegram hoàn tất trước khi chọn IPA.")}
+        _ = try TelegramRules.name(url.lastPathComponent)
+        exportSelection=nil;preparingExport=true;error="";status="Đang đọc IPA được chọn trên Mac…"
+        Task {
+            defer{preparingExport=false}
+            do {
+                let selection=try await Task.detached {()->TelegramFileSelection in
+                    guard url.standardizedFileURL.path==url.resolvingSymlinksInPath().path,
+                          try url.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile==true else{throw StudioError("Chọn file IPA thông thường trên Mac, không dùng liên kết.")}
+                    let before=try FileManager.default.attributesOfItem(atPath:url.path)
+                    let bytes=(before[.size] as? NSNumber)?.int64Value ?? 0
+                    guard bytes>0,bytes<=TelegramRules.maximumBytes else{throw StudioError("IPA gửi Telegram phải có kích thước tối đa 4 GiB.")}
+                    let metadata=try inspect(url),hash=try TelegramExportRules.digest(url)
+                    let after=try FileManager.default.attributesOfItem(atPath:url.path)
+                    guard (before[.size] as? NSNumber)==(after[.size] as? NSNumber),
+                          (before[.modificationDate] as? Date)==(after[.modificationDate] as? Date),
+                          (before[.systemFileNumber] as? NSNumber)==(after[.systemFileNumber] as? NSNumber) else{throw StudioError("IPA đã thay đổi khi đang đọc. Chọn lại file.")}
+                    return TelegramFileSelection(path:url.path,fileName:url.lastPathComponent,bytes:bytes,sha256:hash,version:metadata.0,build:metadata.1)
+                }.value
+                exportSelection=selection;status="Đã chọn \(selection.fileName). Kiểm tra người nhận rồi xác nhận gửi đúng 1 IPA."
+            }catch{self.error=error.localizedDescription;status="Chưa chọn được IPA gửi Telegram."}
+        }
+    }
+    private func resolve(_ username:String,client:TelegramTransport) async throws->TelegramRecipient {
+        let me=try await client.request(["@type":"getMe"])
+        let chat=try await client.request(["@type":"searchPublicChat","username":username])
+        guard let chatID=(chat["id"] as? NSNumber)?.int64Value,
+              let type=chat["type"] as? [String:Any],type["@type"] as? String=="chatTypePrivate",
+              let userID=(type["user_id"] as? NSNumber)?.int64Value,
+              let accountID=(me["id"] as? NSNumber)?.int64Value else{throw StudioError("Username phải thuộc một tài khoản Telegram cá nhân hoặc bot; không gửi tới nhóm/kênh trong chế độ này.")}
+        let user=try await client.request(["@type":"getUser","user_id":userID])
+        let usernames=(user["usernames"] as? [String:Any])?["active_usernames"] as? [String] ?? []
+        guard usernames.contains(where:{$0.lowercased()==username}) else{throw StudioError("Không xác nhận được username của người nhận. Kiểm tra lại trước khi gửi.")}
+        return TelegramRecipient(username:username,title:chat["title"] as? String ?? "@"+username,chatID:chatID,userID:userID,accountID:accountID)
+    }
+    func resolveRecipient(_ raw:String)throws {
+        guard ready,!pending,let client=client else{throw StudioError("Kết nối Telegram và chờ tác vụ hiện tại hoàn tất.")}
+        let name=try TelegramExportRules.username(raw)
+        recipient=nil;working=true;error="";status="Đang kiểm tra @\(name) trên Telegram…"
+        Task {
+            defer{working=false}
+            do{recipient=try await resolve(name,client:client);status="Người nhận: \(recipient!.title) (@\(name)). Chưa gửi IPA."}
+            catch{self.error=error.localizedDescription;status="Chưa xác nhận được người nhận Telegram."}
+        }
+    }
+    func sendSelectedIPA(selectionID:String,sha256:String,recipientID:String,username:String,confirmed:Bool)throws {
+        guard confirmed else{throw StudioError("Xác nhận đúng IPA và người nhận trước khi gửi Telegram.")}
+        guard ready,!pending,let client=client,uploadsLoaded else{throw StudioError("Chờ kết nối hoặc tác vụ Telegram hoàn tất.")}
+        guard let selected=exportSelection,selected.id==selectionID,selected.sha256==sha256,
+              let recipient=recipient,recipient.id==recipientID,try TelegramExportRules.username(username)==recipient.username else{throw StudioError("IPA hoặc người nhận đã thay đổi. Kiểm tra và xác nhận lại.")}
+        // One explicit click sends exactly one immutable IPA. A new click cannot
+        // repeat an acknowledged or ambiguous request with the same bytes/chat.
+        guard !uploads.contains(where:{$0.sha256==sha256 && $0.recipient.chatID==recipient.chatID && $0.recipient.accountID==recipient.accountID && ["preparing","submitting","uploading","sent","attention"].contains($0.state)}) else{throw StudioError("IPA này đã có lượt gửi tới người nhận đó. Kiểm tra tin nhắn Telegram; không tự gửi trùng.")}
+        let id=UUID().uuidString,folder=outgoingRoot.appendingPathComponent(id,isDirectory:true),file=folder.appendingPathComponent(selected.fileName)
+        var job=TelegramUpload(batchID:id,gameID:"",artifactID:selected.id,path:file.path,fileName:selected.fileName,bytes:selected.bytes,sha256:selected.sha256,caption:"\(selected.fileName)\nVersion \(selected.version) · Build \(selected.build)\nGameAccess \(id)",recipient:recipient)
+        job.id=id;job.state="preparing";job.message="Mac đang chuẩn bị bản IPA cố định để gửi…"
+        uploads.append(job)
+        do{try saveUploads()}catch{uploads.removeLast();throw error}
+        uploading=true;error="";earlySendUpdates=[];updateActivity()
+        Task {
+            defer{uploading=false;sendTimeout?.cancel();sendTimeout=nil;earlySendUpdates=[];updateActivity()}
+            do {
+                let resolved=try await resolve(recipient.username,client:client)
+                guard resolved.accountID==recipient.accountID,resolved.chatID==recipient.chatID,resolved.userID==recipient.userID else{throw StudioError("Tài khoản Telegram hoặc người nhận đã thay đổi; chưa gửi IPA.")}
+                let me=try await client.request(["@type":"getMe"])
+                let limit:Int64=(me["is_premium"] as? Bool==true ? 4:2)*1024*1024*1024
+                guard selected.bytes<=limit else{throw StudioError("IPA vượt giới hạn gửi của tài khoản Telegram (2 GB thường / 4 GB Premium). Chưa gửi file.")}
+                let destination=file,source=URL(fileURLWithPath:selected.path),base=outgoingRoot
+                try await Task.detached {
+                    try FileManager.default.createDirectory(at:base,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+                    guard base.standardizedFileURL.path==base.resolvingSymlinksInPath().path else{throw StudioError("Thư mục gửi Telegram không được là liên kết.")}
+                    let available=(try FileManager.default.attributesOfFileSystem(forPath:base.path)[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
+                    try TelegramRules.checkSpace(total:selected.bytes,received:0,available:available)
+                    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+                    guard source.standardizedFileURL.path==source.resolvingSymlinksInPath().path,try source.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile==true else{throw StudioError("Đầu vào đã đổi thành liên kết hoặc không còn là file.")}
+                    try FileManager.default.copyItem(at:source,to:destination)
+                    _ = try TelegramExportRules.validate(TelegramExportFile(gameID:"",artifactID:selected.id,path:destination.path,fileName:selected.fileName,bytes:selected.bytes,sha256:selected.sha256,caption:""),in:base)
+                    try FileManager.default.setAttributes([.posixPermissions:0o400],ofItemAtPath:destination.path)
+                }.value
+                try setUpload(id,state:"submitting",message:"Đang gửi đúng 1 IPA tới @\(recipient.username)…")
+                let result=try await client.request(["@type":"sendMessage","chat_id":recipient.chatID,"options":["@type":"messageSendOptions","paid_message_star_count":0],"input_message_content":["@type":"inputMessageDocument","document":["@type":"inputFileLocal","path":file.path],"disable_content_type_detection":true,"caption":["@type":"formattedText","text":job.caption,"entities":[]]]])
+                try acceptSendMessage(result,jobID:id)
+                let early=earlySendUpdates;earlySendUpdates=[];for event in early {handleSendUpdate(event)}
+                try await waitForSend(id)
+                status="Telegram đã xác nhận gửi \(selected.fileName) tới @\(recipient.username)."
+            }catch {
+                if let i=uploads.firstIndex(where:{$0.id==id}),uploads[i].state != "sent" {
+                    let ambiguous=["submitting","uploading","attention"].contains(uploads[i].state)
+                    try? setUpload(id,state:ambiguous ? "attention":"failed",message:error.localizedDescription+(ambiguous ? " Kiểm tra Telegram trước khi gửi lại; không tự gửi lại.":" IPA gốc trên Mac vẫn được giữ."))
+                    self.error=uploads[i].message;status="Gửi Telegram chưa hoàn tất. Xem chi tiết tiến độ."
+                }
+            }
+        }
+    }
+    private func setUpload(_ id:String,state:String,message:String)throws {
+        guard let i=uploads.firstIndex(where:{$0.id==id}) else{throw StudioError("Không còn lượt gửi Telegram.")}
+        uploads[i].state=state;uploads[i].message=message;uploads[i].updatedAt=Date();try saveUploads()
+    }
+    private func acceptSendMessage(_ result:[String:Any],jobID:String)throws {
+        guard let i=uploads.firstIndex(where:{$0.id==jobID}),
+              (result["chat_id"] as? NSNumber)?.int64Value==uploads[i].recipient.chatID,
+              let messageID=(result["id"] as? NSNumber)?.int64Value else{throw StudioError("Telegram chưa trả về mã tin nhắn phù hợp.")}
+        uploads[i].messageID=messageID
+        uploads[i].fileID=(((result["content"] as? [String:Any])?["document"] as? [String:Any])?["document"] as? [String:Any])?["id"] as? Int
+        let state=(result["sending_state"] as? [String:Any])?["@type"] as? String
+        if state==nil {try setUpload(jobID,state:"sent",message:"Telegram đã xác nhận gửi IPA.");uploads[i].transferred=uploads[i].bytes;try saveUploads()}
+        else if state=="messageSendingStateFailed" {try setUpload(jobID,state:"failed",message:"Telegram báo gửi thất bại. Kiểm tra quyền nhắn tin của người nhận.");throw StudioError("Telegram báo gửi thất bại.")}
+        else{try setUpload(jobID,state:"uploading",message:"Mac đang upload IPA trực tiếp tới Telegram…")}
+    }
+    private func waitForSend(_ id:String)async throws {
+        guard let job=uploads.first(where:{$0.id==id}) else{throw StudioError("Không còn tiến độ gửi.")}
+        if job.state=="sent" {return}
+        if ["failed","attention"].contains(job.state) {throw StudioError(job.message)}
+        try await withCheckedThrowingContinuation{continuation in
+            sendWaiter=(id,continuation)
+            sendTimeout=Task{[weak self] in
+                guard let self=self else{return}
+                do{try await Task.sleep(nanoseconds:self.sendTimeoutNanoseconds)}catch{return}
+                self.finishSendWaiter(id:id,error:StudioError("Quá thời gian chờ Telegram xác nhận. Chưa xác nhận gửi thành công."))
+            }
+        }
+    }
+    private func finishSendWaiter(id:String?=nil,error:Error?=nil) {
+        guard let waiter=sendWaiter,id==nil || waiter.0==id else{return}
+        sendTimeout?.cancel();sendTimeout=nil;sendWaiter=nil
+        if let error=error {waiter.1.resume(throwing:error)}else{waiter.1.resume()}
+    }
+    private func handleSendUpdate(_ update:[String:Any]) {
+        guard let message=update["message"] as? [String:Any],let old=(update["old_message_id"] as? NSNumber)?.int64Value,
+              let chat=(message["chat_id"] as? NSNumber)?.int64Value else{return}
+        guard let i=uploads.firstIndex(where:{$0.messageID==old && $0.recipient.chatID==chat && ["submitting","uploading","attention"].contains($0.state)}) else {
+            if uploading && earlySendUpdates.count<20 {earlySendUpdates.append(update)};return
+        }
+        let id=uploads[i].id
+        if update["@type"] as? String=="updateMessageSendSucceeded" {
+            uploads[i].messageID=(message["id"] as? NSNumber)?.int64Value;uploads[i].transferred=uploads[i].bytes
+            do{try setUpload(id,state:"sent",message:"Telegram đã xác nhận gửi IPA tới @\(uploads[i].recipient.username).");finishSendWaiter(id:id)}catch{finishSendWaiter(id:id,error:error)}
+        }else {
+            let code=(update["error"] as? [String:Any])?["code"] as? Int ?? 0
+            do{try setUpload(id,state:"failed",message:"Telegram báo gửi thất bại (mã \(code)). Kiểm tra quyền nhận tin nhắn và tài khoản Telegram.")}catch{self.error=error.localizedDescription}
+            finishSendWaiter(id:id,error:StudioError(uploads[i].message))
+        }
+    }
+    private func handleUploadFile(_ file:[String:Any]) {
+        guard let fileID=file["id"] as? Int,let remote=file["remote"] as? [String:Any],
+              let i=uploads.firstIndex(where:{$0.fileID==fileID && $0.state=="uploading"}) else{return}
+        let bytes=(remote["uploaded_size"] as? NSNumber)?.int64Value ?? 0
+        uploads[i].transferred=min(uploads[i].bytes,max(0,bytes));uploads[i].updatedAt=Date()
+        if Date().timeIntervalSince(lastSave)>1 {try? saveUploads();lastSave=Date()}
+    }
+    @discardableResult func clearFinishedUploads()throws->Int {
+        guard !blocksCleanup else{throw StudioError("Chờ Telegram gửi xong trước khi dọn tiến độ.")}
+        let previous=uploads;uploads.removeAll{["sent","failed"].contains($0.state)}
+        let count=previous.count-uploads.count
+        if count>0 {do{try saveUploads()}catch{uploads=previous;throw error}}
+        return count
     }
 }

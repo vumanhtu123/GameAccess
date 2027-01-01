@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let batchDialog=null,lastDeliveryBatchSignature='';
+let batchDialog=null,lastDeliveryBatchSignature='',telegramSendDialog=null;
 let current=null,dirty=false,sending=false,polling=false,pollTimer=null,browserKind='input',browserParent='',browserPath='',renameID='',fileItems=[],lastGamesSignature='',reviewInDialogID='',deliverInDialog=null,deleteGameID='';
 const fields=['name','displayName','version','build','identity','entitlements','outputDirectory','outputFileName'];
 const loading=GameAccessLoading;
@@ -12,7 +12,7 @@ let errorKind="";
 function showReloadRequired(){reloadRequired=true;$('reload-notice').hidden=false;}
 $('reload-web').addEventListener('click',()=>location.reload());
 let requestOperation=null,backgroundOperation=null,lastTrigger=null,mutationEpoch=0,connected=false,browserLoading=false,browseSerial=0;
-const staticActions={'batch-prepare':'prepare_delivery_batch','batch-verify':'verify_delivery_batch','batch-deliver':'deliver_delivery_batch','check-upload-status':'check_upload_status','apple-save':'apple_connection_save','service-login':'background_login','connection-save':'settings_save','connection-check':'settings_verify','telegram-connect':'telegram_connect','telegram-reconnect':'telegram_reconnect','telegram-auth-submit':'telegram_auth','telegram-disconnect':'telegram_disconnect','cleanup-auto':'cleanup_auto','probe-transporter':'transporter_probe',new:'new',reset:'new',sync:'sync',refresh:'refresh',sign:'sign','save-name':'save_name','confirm-rename':'rename','confirm-delete':'delete','confirm-handoff':'verify_review','confirm-deliver':'deliver_review','telegram-start':'telegram_link','telegram-refresh':'telegram_saved'};
+const staticActions={'telegram-recipient-check':'telegram_resolve_recipient','confirm-telegram-send':'telegram_send_ipa','batch-prepare':'prepare_delivery_batch','batch-verify':'verify_delivery_batch','batch-deliver':'deliver_delivery_batch','check-upload-status':'check_upload_status','apple-save':'apple_connection_save','service-login':'background_login','connection-save':'settings_save','connection-check':'settings_verify','telegram-connect':'telegram_connect','telegram-reconnect':'telegram_reconnect','telegram-auth-submit':'telegram_auth','telegram-disconnect':'telegram_disconnect','cleanup-auto':'cleanup_auto','probe-transporter':'transporter_probe',new:'new',reset:'new',sync:'sync',refresh:'refresh',sign:'sign','save-name':'save_name','confirm-rename':'rename','confirm-delete':'delete','confirm-handoff':'verify_review','confirm-deliver':'deliver_review','telegram-start':'telegram_link','telegram-refresh':'telegram_saved'};
 for(const [id,action]of Object.entries(staticActions))$(id).dataset.opKey=loading.key(action);
 document.addEventListener('click',event=>{const target=event.target.closest('button');if(target)lastTrigger={element:target,time:Date.now()};},true);
 function textIfChanged(id,text){if($(id).textContent!==text)$(id).textContent=text;}
@@ -23,6 +23,7 @@ function restoreLoadingButtons(){for(const e of document.querySelectorAll('butto
 function renderLoading(){
  restoreLoadingButtons();
  renderServiceControls();
+ if(current?.telegram)renderTelegramExport(current.telegram);
  $('form-fields').disabled=reloadRequired||!current||!!(current.busy||current.readingIPA||sending);
  renderCleanupControls();
  if(backgroundOperation&&!loading.waiting(backgroundOperation,current))backgroundOperation=null;
@@ -45,7 +46,7 @@ function renderLoading(){
  }
  for(const op of [backgroundOperation,requestOperation])if(op){for(const e of document.querySelectorAll('button'))if((op.buttonID&&e.id===op.buttonID)||e.dataset.opKey===op.key||e===op.element)busyButton(e,loading.label(op.action,current));}
  if(sending||reloadRequired)for(const e of document.querySelectorAll('button[data-op-key],button[data-browse]'))if(!(reloadRequired&&!sending&&e.dataset.opKey?.startsWith('telegram_pause:')))lockButton(e);
- for(const id of ['cancel-rename','cancel-delete','cancel-handoff','cancel-deliver','cancel-batch-delivery'])$(id).disabled=sending;
+ for(const id of ['cancel-rename','cancel-delete','cancel-handoff','cancel-deliver','cancel-batch-delivery','cancel-telegram-send'])$(id).disabled=sending;
  $('browser-loading').hidden=!browserLoading;
  $('browser-list').setAttribute('aria-busy',String(browserLoading||!!(sending&&$('browser').open)));
  $('browse-path').disabled=browserLoading;
@@ -91,7 +92,7 @@ async function act(action,values={}){
  if(sending)throw new Error('Đang gửi thao tác trước.');
  if(reloadRequired&&!['telegram_pause','clear_error'].includes(action))throw new Error('Tải lại giao diện để dùng đúng bản app Mac hiện tại.');
  const candidate=lastTrigger&&Date.now()-lastTrigger.time<1000&&lastTrigger.element.isConnected?lastTrigger.element:null;
- const trigger=candidate&&(staticActions[candidate.id]===action||candidate.dataset.opKey===loading.key(action,values)||(['select_input','select_profile'].includes(action)&&candidate.closest('#browser')))?candidate:null;
+ const trigger=candidate&&(staticActions[candidate.id]===action||candidate.dataset.opKey===loading.key(action,values)||(['select_input','select_profile','telegram_select_ipa'].includes(action)&&candidate.closest('#browser')))?candidate:null;
  lastTrigger=null;
  const buttonID=trigger?.id||Object.keys(staticActions).find(id=>staticActions[id]===action)||'';
  const op={action,key:loading.key(action,values),element:trigger,buttonID};
@@ -170,7 +171,7 @@ function createBatchReviewButton(game){return button('Duyệt lô 5 IPA',async()
 function form(){return Object.fromEntries([['batchCount',Number($('batchCount').value)],...fields.map(id=>[id,$(id).value]),['profile',$('profile').value],['inject',$('inject').value==='true'],['manage',$('manage').checked],['ignorePlugIns',$('ignorePlugIns').checked],['noGetTaskAllow',$('noGetTaskAllow').checked],['files',fileItems]]);}
 async function browse(kind,path=''){
  const serial=++browseSerial;browserKind=kind;browserLoading=true;
- $('browser-error').textContent='';$('browser-title').textContent=({input:'Chọn IPA trên Mac',profile:'Chọn profile',inject:'Chọn dylib / framework',resource:'Chọn resource',entitlements:'Chọn entitlements',directory:'Chọn thư mục đầu ra'})[kind]||'Chọn file';
+ $('browser-error').textContent='';$('browser-title').textContent=({telegramIPA:'Chọn 1 IPA trên Mac để gửi Telegram',input:'Chọn IPA trên Mac',profile:'Chọn profile',inject:'Chọn dylib / framework',resource:'Chọn resource',entitlements:'Chọn entitlements',directory:'Chọn thư mục đầu ra'})[kind]||'Chọn file';
  if(!$('browser').open)$('browser').showModal();$('browser-list').replaceChildren();renderLoading();
  try{
   const result=await request('/api/files?kind='+encodeURIComponent(kind)+'&path='+encodeURIComponent(path));
@@ -182,7 +183,7 @@ async function browse(kind,path=''){
  }catch(error){if(serial===browseSerial){$('browser-list').replaceChildren();$('browser-error').textContent=error.message;}}
  finally{if(serial===browseSerial){browserLoading=false;renderLoading();}}
 }
-async function choose(item){try{if(browserKind==='input'){dirty=false;await act('select_input',{path:item.path});}else if(browserKind==='profile'){await act('select_profile',{path:item.path});options('profile',current.profiles.map(v=>[v.path,v.name+' · '+v.bundleID]),item.path,'Re-Sign Only / profile nhúng');$('profilePath').value=item.path;dirty=true;}else if(browserKind==='entitlements'){$('entitlements').value=item.path;dirty=true;}else if(browserKind==='directory'){$('outputDirectory').value=item.path;dirty=true;}else{if(!fileItems.some(f=>f.path===item.path))fileItems.push({path:item.path,resource:browserKind==='resource'});$('inject').value='true';dirty=true;renderFiles();}$('browser').close();}catch(error){$('browser-error').textContent=error.message;}}
+async function choose(item){try{if(browserKind==='telegramIPA'){await act('telegram_select_ipa',{path:item.path});}else if(browserKind==='input'){dirty=false;await act('select_input',{path:item.path});}else if(browserKind==='profile'){await act('select_profile',{path:item.path});options('profile',current.profiles.map(v=>[v.path,v.name+' · '+v.bundleID]),item.path,'Re-Sign Only / profile nhúng');$('profilePath').value=item.path;dirty=true;}else if(browserKind==='entitlements'){$('entitlements').value=item.path;dirty=true;}else if(browserKind==='directory'){$('outputDirectory').value=item.path;dirty=true;}else{if(!fileItems.some(f=>f.path===item.path))fileItems.push({path:item.path,resource:browserKind==='resource'});$('inject').value='true';dirty=true;renderFiles();}$('browser').close();}catch(error){$('browser-error').textContent=error.message;}}
 document.querySelectorAll('[data-tab]').forEach(e=>e.addEventListener('click',()=>tab(e.dataset.tab)));document.querySelectorAll('[data-browse]').forEach(e=>e.addEventListener('click',()=>browse(e.dataset.browse).catch(showError)));
 $('new').addEventListener('click',()=>act('new').then(()=>{dirty=false;tab('signing');}).catch(showError));$('reset').addEventListener('click',()=>{if(!dirty||confirm('Bỏ thay đổi chưa lưu và tạo tác vụ mới?'))act('new').then(()=>dirty=false).catch(showError);});$('sync').addEventListener('click',()=>act('sync').catch(showError));$('refresh').addEventListener('click',()=>act('refresh').then(()=>toast('Đang đọc chứng chỉ và profile từ Mac.')).catch(showError));$('search').addEventListener('input',renderGames);
 $('sign-form').addEventListener('input',()=>{dirty=true;renderBatch();});$('batchCount').addEventListener('change',renderBatch);$('sign-form').addEventListener('change',()=>dirty=true);$('inject').addEventListener('change',()=>{renderSigningMode();$('sign').textContent=$('inject').value==='true'?'Tiêm file và ký trên Mac':'Ký IPA trên Mac';});$('profile').addEventListener('change',()=>{const path=$('profile').value;$('profilePath').value=path;act('select_profile',{path}).catch(showError);});$('clear-entitlements').addEventListener('click',()=>{$('entitlements').value='';dirty=true;});$('save-name').addEventListener('click',()=>act('save_name',{name:$('name').value}).then(()=>toast('Đã lưu tên trong history.')).catch(showError));$('sign-form').addEventListener('submit',async event=>{event.preventDefault();if(sending)return;try{if(Number($('batchCount').value)===5&&!(/^[0-9]{1,18}$/.test($('build').value.trim())&&BigInt($('build').value.trim())>0n))throw new Error('Ký 5 bản cần Build là số nguyên dương, tối đa 18 chữ số.');await act('sign',{form:form(),replaceExisting:$('replaceExisting').checked});dirty=false;tab('progress');}catch(error){showError(error);}});
@@ -346,8 +347,41 @@ $('confirm-delete').addEventListener('click',async()=>{
 });
 
 function byteSize(value){const n=Number(value||0),gb=n>=1073741824;return (n/(gb?1073741824:1048576)).toLocaleString('vi-VN',{maximumFractionDigits:1})+(gb?' GB':' MB');}
+function telegramUsername(){return $('telegram-export-username').value.trim().replace(/^@/,'').toLowerCase();}
+function renderTelegramExport(t){
+ const f=t.selection||{},r=t.recipient||{},blocked=!!(current?.busy||sending||t.working||t.downloading||t.preparingExport||t.uploading);
+ $('telegram-export-path').value=f.path||'';
+ $('telegram-export-file').textContent=t.preparingExport?'Mac đang đọc và kiểm tra IPA…':f.id?f.name+' · '+byteSize(f.bytes)+' · Version '+(f.version||'—')+' · Build '+(f.build||'—'): 'Chọn một IPA trong Downloads, Desktop, Documents hoặc ổ đĩa ngoài trên Mac.';
+ if(r.id&&!$('telegram-export-username').value)$('telegram-export-username').value='@'+r.username;
+ const match=!!r.id&&telegramUsername()===r.username;
+ $('telegram-recipient-result').textContent=match?'Người nhận: '+r.title+' (@'+r.username+'). Chưa gửi file.':t.working?'Mac đang kiểm tra người nhận…':'Nhập @username rồi bấm Kiểm tra để xem đúng người nhận.';
+ $('telegram-recipient-check').disabled=!t.ready||blocked||!telegramUsername();
+ $('telegram-export-username').disabled=blocked;
+ for(const b of document.querySelectorAll('[data-browse="telegramIPA"]'))b.disabled=blocked;
+ $('telegram-export-send').disabled=!t.ready||blocked||!f.id||!match;
+ $('telegram-uploads').replaceChildren();
+ for(const job of t.uploads||[]){const row=element('div',undefined,'telegram-job');row.append(element('h3',job.name),element('p','Gửi tới '+job.recipient+' (@'+job.username+')','hint'),element('p',job.message,'hint'));if(['preparing','submitting','uploading'].includes(job.state)){const progress=element('progress');progress.max=Math.max(1,job.bytes);progress.value=job.transferred||0;if(job.state!=='uploading')progress.removeAttribute('value');progress.setAttribute('aria-label','Tiến độ gửi '+job.name);row.append(progress,element('p',byteSize(job.transferred)+' / '+byteSize(job.bytes),'hint'));}row.append(element('span',({preparing:'Đang chuẩn bị',submitting:'Đang gửi',uploading:'Đang upload',sent:'Telegram xác nhận đã gửi',failed:'Gửi thất bại',attention:'Cần kiểm tra kết quả'})[job.state]||job.state,'badge'));$('telegram-uploads').append(row);}
+ if($('telegram-send-dialog').open)updateTelegramSendConfirmation();
+}
+function updateTelegramSendConfirmation(){
+ const t=current?.telegram,d=telegramSendDialog;
+ const valid=!!(d&&t?.ready&&!current.busy&&!t.working&&!t.downloading&&!t.preparingExport&&!t.uploading&&t.selection?.id===d.selectionID&&t.selection?.sha256===d.sha256&&t.recipient?.id===d.recipientID&&telegramUsername()===d.username);
+ $('confirm-telegram-send').disabled=sending||!valid;
+ if(!valid)$('telegram-send-error').textContent='File, người nhận hoặc tác vụ trên Mac đã thay đổi. Đóng hộp này rồi kiểm tra lại.';
+}
+$('telegram-export-username').addEventListener('input',()=>renderTelegramExport(current?.telegram||{}));
+$('telegram-recipient-check').addEventListener('click',()=>act('telegram_resolve_recipient',{username:telegramUsername()}).catch(showError));
+$('telegram-export-send').addEventListener('click',()=>{
+ const t=current?.telegram,f=t?.selection,r=t?.recipient;if($('telegram-export-send').disabled||!f?.id||!r?.id)return;
+ telegramSendDialog={selectionID:f.id,sha256:f.sha256,recipientID:r.id,username:r.username};
+ $('telegram-send-summary').textContent=f.name+' · '+byteSize(f.bytes)+'\nVersion '+f.version+' · Build '+f.build+'\nNgười nhận: '+r.title+' (@'+r.username+')\nSHA-256: '+f.sha256;
+ $('telegram-send-error').textContent='';updateTelegramSendConfirmation();$('telegram-send-dialog').showModal();
+});
+$('cancel-telegram-send').addEventListener('click',()=>{if(!sending)$('telegram-send-dialog').close();});
+$('confirm-telegram-send').addEventListener('click',async()=>{if($('confirm-telegram-send').disabled)return;try{await act('telegram_send_ipa',{...telegramSendDialog,confirmed:true});$('telegram-send-dialog').close();toast('Mac đang gửi đúng 1 IPA tới Telegram.');}catch(error){$('telegram-send-error').textContent=error.message;}});
 function renderTelegram(t){
  if(!t)return;
+ renderTelegramExport(t);
  $('telegram-badge').textContent=t.ready?'Đã kết nối':t.working?'Đang kết nối':'Chưa kết nối';$('telegram-badge').className='badge'+(t.ready?'':' neutral');
  $('telegram-target').textContent=current.form.gameID?'IPA sẽ dùng để Update game: '+current.form.name+'. Giữ Game ID và key cũ.':'Nếu cập nhật game cũ, chọn Update IPA của game trước rồi dùng file tải về.';
  $('telegram-status').textContent=t.status;$('telegram-error').textContent=t.error;
