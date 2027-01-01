@@ -96,6 +96,10 @@ import UniformTypeIdentifiers
             catalog.ipaReview=review
             if !loadFailed {try? store.save(catalog)}
         }
+        if !loadFailed,let old=catalog.ipaReview,let recovered=TransporterCLI.reconcileAcknowledgedUpload(old) {
+            var next=catalog;next.ipaReview=recovered
+            do{try store.save(next);catalog=next}catch{self.error="Chưa lưu được kết quả đọc lại upload: \(error.localizedDescription)"}
+        }
         if catalog.signingBatch?.state=="running",!loadFailed {
             catalog.signingBatch?.state="interrupted"
             catalog.signingBatch?.message="Lô ký bị gián đoạn. Các IPA hoàn tất vẫn được giữ; không tự ký lại."

@@ -78,15 +78,21 @@ struct TransporterCLIOutput {
         let terminal=raw.trimmingCharacters(in:.whitespacesAndNewlines)
             .replacingOccurrences(of:#"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?\s+"#,with:"",options:.regularExpression)
             .replacingOccurrences(of:#"^DEBUG:\s*\[altool\.[A-Za-z0-9]+\]\s*"#,with:"",options:.regularExpression)
-        // altool acknowledges validation WITH warnings using this terminal
-        // sentence. It is not a continuation of the preceding WARNING block.
-        let validationSummary=try! NSRegularExpression(pattern:#"^No errors(?:,\s*([0-9]+)\s+warnings?)?,?\s+validating archive at ['\"].+['\"]\.$"#,options:.caseInsensitive)
-        if let match=validationSummary.firstMatch(in:terminal,range:NSRange(terminal.startIndex...,in:terminal)) {
-            result.verified=true;issueKind=nil
+        // altool emits the same terminal summary for validation and upload,
+        // including warning-only results. Never treat it as WARNING continuation.
+        let archiveSummary=try! NSRegularExpression(pattern:#"^No errors(?:,\s*([0-9]+)\s+warnings?)?,?\s+(validating|uploading) archive at ['\"].+['\"]\.$"#,options:.caseInsensitive)
+        if let match=archiveSummary.firstMatch(in:terminal,range:NSRange(terminal.startIndex...,in:terminal)),let operation=Range(match.range(at:2),in:terminal) {
+            let upload=terminal[operation].lowercased()=="uploading"
+            if upload {result.uploaded=true}else{result.verified=true}
+            issueKind=nil
             if let range=Range(match.range(at:1),in:terminal) {
                 if let count=Int(terminal[range]),count<=200 {
-                    if count>0 && result.warnings.isEmpty {result.warnings.append("Apple báo \(count) cảnh báo khi Verify; CLI chưa cung cấp chi tiết cảnh báo.")}
+                    if count>0 && result.warnings.isEmpty {result.warnings.append("Apple báo \(count) cảnh báo khi \(upload ? "Upload":"Verify"); CLI chưa cung cấp chi tiết cảnh báo.")}
                 }else{result.incomplete=true}
+            }
+            if upload {
+                let acknowledgement="Apple CLI: No errors uploading archive / package uploaded successfully."
+                if !result.context.contains(acknowledgement){result.context.append(acknowledgement)}
             }
             return
         }
@@ -296,6 +302,33 @@ enum TransporterCLI {
         if result.incomplete {report.errors.append("Kết quả từ Transporter CLI không đầy đủ.")}
         if (!result.succeeded || !result.uploaded) && report.errors.isEmpty {report.errors.append("CLI chưa xác nhận upload hoàn tất (mã thoát \(result.exitCode)).")}
         return report
+    }
+    // Repair only the old parser's known false-negative from persisted output.
+    // No Apple request, retry, credential change or new upload is performed.
+    static func reconcileAcknowledgedUpload(_ original:IPAReview)->IPAReview? {
+        guard original.deliveryState=="delivery_attention",var report=original.deliveryReport,
+              report.exitCode==0,!report.timedOut,!report.incomplete,
+              report.errors==["CLI chưa xác nhận upload hoàn tất (mã thoát 0)."],
+              let verification=original.verification,verification.allowsUpload,
+              verification.driver==driver,verification.artifactSHA256==original.sha256 else{return nil}
+        var parser=TransporterCLIOutput(secrets:[])
+        var summaries:Set<String>=[]
+        for warning in report.warnings {
+            // Only the exact stored terminal form that the old parser wrongly
+            // classified as a warning is eligible. Quoted/ERROR lines cannot match.
+            guard warning.range(of:#"^No errors,\s*[0-9]+\s+warnings?,?\s+uploading archive at ['\"].+['\"]\.$"#,options:[.regularExpression,.caseInsensitive]) != nil else{continue}
+            parser.line(warning)
+            summaries.insert(warning)
+        }
+        parser.result.exitCode=0
+        guard parser.result.uploaded,parser.result.succeeded else{return nil}
+        report.errors=[];report.warnings.removeAll{summaries.contains($0)}
+        if report.warnings.isEmpty {report.warnings=parser.result.warnings}
+        for line in parser.result.context where !(report.context ?? []).contains(line) {report.context=(report.context ?? [])+[line]}
+        var recovered=original;recovered.deliveryReport=report
+        recovered.deliveryState="delivery_requested";recovered.handedOffAt=report.recordedAt
+        recovered.deliveryMessage="Đã đọc lại kết quả đã lưu: Apple CLI báo upload kết thúc không có error, có cảnh báo. Kiểm tra xử lý build trên App Store Connect; chưa xác nhận sẵn sàng TestFlight. Không tự upload lại."
+        return recovered
     }
     static func deliver(_ ticket:IPAReview,file:URL,credentials:TransporterCredentials) async throws -> TransporterDeliveryReport {
         guard let verification=ticket.verification,verification.allowsUpload,verification.credentialID==credentials.id,

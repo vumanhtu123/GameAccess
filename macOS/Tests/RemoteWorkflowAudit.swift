@@ -65,6 +65,50 @@ private func auditTransporterCLI(directory:URL) throws {
     var quotedAck=TransporterCLIOutput(secrets:[])
     quotedAck.line("ERROR: No errors uploading archive at './input.ipa'.")
     precondition(!quotedAck.result.uploaded)
+    let etagWarning="java.lang.RuntimeException: java.util.concurrent.ExecutionException: java.lang.IllegalArgumentException: eTags cannot be empty. (-18000)"
+    let warningSummary="No errors, 1 warnings, uploading archive at './input.ipa'."
+    var uploadWarning=TransporterCLIOutput(secrets:[])
+    uploadWarning.line("2027-01-01 19:38:59.925  WARN: [altool.fixture] "+etagWarning)
+    uploadWarning.line(warningSummary);uploadWarning.result.exitCode=0
+    precondition(uploadWarning.result.uploaded && !uploadWarning.result.verified && uploadWarning.result.succeeded && uploadWarning.result.warnings==[etagWarning])
+    precondition(TransporterCLI.deliveryReport(uploadWarning.result).errors.isEmpty)
+    for summary in ["No errors, 1 warning, uploading archive at './input.ipa'.","2027-01-01 19:39:00.100 No errors, 2 warnings, uploading archive at './input.ipa'."] {
+        var output=TransporterCLIOutput(secrets:[]);output.line(summary);output.result.exitCode=0
+        precondition(output.result.uploaded && output.result.succeeded && output.result.warnings.count==1)
+    }
+    var warningAlone=TransporterCLIOutput(secrets:[]);warningAlone.line("WARN: "+etagWarning);warningAlone.result.exitCode=0
+    precondition(!warningAlone.result.uploaded)
+    for prefix in ["ERROR: ","WARNING: ","Quoted: "] {
+        var quoted=TransporterCLIOutput(secrets:[]);quoted.line(prefix+warningSummary);quoted.result.exitCode=0
+        precondition(!quoted.result.uploaded)
+    }
+    var failedUpload=uploadWarning;failedUpload.line("ERROR: actual delivery failure")
+    precondition(!failedUpload.result.succeeded && !TransporterCLI.deliveryReport(failedUpload.result).errors.isEmpty)
+    for variant in 0..<3 {
+        var failed=uploadWarning.result
+        if variant==0 {failed.exitCode=1};if variant==1 {failed.timedOut=true};if variant==2 {failed.incomplete=true}
+        precondition(!failed.succeeded && !TransporterCLI.deliveryReport(failed).errors.isEmpty)
+    }
+    var legacy=IPAReview(gameID:"fixture",gameName:"Fixture",sourcePath:"/fixture.ipa",fileName:"fixture.ipa",version:"1.0",build:"1",bundleID:"vn.fixture.app",buildID:"fixture-build",bytes:100,sha256:String(repeating:"a",count:64))
+    var receipt=TransporterVerification(artifactSHA256:legacy.sha256);receipt.driver=TransporterCLI.driver;receipt.credentialID=credentials.id;receipt.packagePath="/fixture.ipa";receipt.state="passed";receipt.completedAt=Date()
+    legacy.verification=receipt;legacy.deliveryState="delivery_attention"
+    legacy.deliveryReport=TransporterDeliveryReport(errors:["CLI chưa xác nhận upload hoàn tất (mã thoát 0)."],warnings:[etagWarning,warningSummary],exitCode:0)
+    guard let recovered=TransporterCLI.reconcileAcknowledgedUpload(legacy) else{fatalError("known warning-only upload was not recovered")}
+    precondition(recovered.deliveryState=="delivery_requested" && recovered.deliveryReport?.warnings==[etagWarning] && recovered.deliveryReport?.errors.isEmpty==true)
+    precondition(recovered.gameID==legacy.gameID && recovered.sha256==legacy.sha256 && recovered.verification==legacy.verification && recovered.handedOffAt==legacy.deliveryReport?.recordedAt)
+    precondition(TransporterCLI.reconcileAcknowledgedUpload(recovered)==nil)
+    for variant in 0..<7 {
+        var unsafe=legacy
+        if variant==0 {unsafe.deliveryReport?.exitCode=1}
+        if variant==1 {unsafe.deliveryReport?.timedOut=true}
+        if variant==2 {unsafe.deliveryReport?.incomplete=true}
+        if variant==3 {unsafe.deliveryReport?.errors.append("real error")}
+        if variant==4 {unsafe.deliveryReport?.warnings=[etagWarning]}
+        if variant==5 {unsafe.verification?.artifactSHA256=String(repeating:"b",count:64)}
+        if variant==6 {unsafe.deliveryReport?.warnings=["ERROR: "+warningSummary]}
+        precondition(TransporterCLI.reconcileAcknowledgedUpload(unsafe)==nil)
+    }
+    print("PASS: warning-only Upload terminal summary is acknowledged, eTags remains visible, real errors/unknown outcomes stay blocked; exact old false-negative is repaired from stored results without Apple calls")
     let appleStatus=try TransporterCLI.parseAppleStatus(Data("""
     {"delivery":{"state":"PROCESSING","bundleId":"vn.gameaccess.fixture"},"sessionToken":"must-never-appear"}
     """.utf8),credentials:credentials)

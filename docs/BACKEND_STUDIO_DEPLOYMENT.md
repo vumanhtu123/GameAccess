@@ -5,7 +5,7 @@
 - Hosting: Cloudflare Worker + D1 qua Sites.
 - Source backend: thư mục cùng cấp `../GameAccessBackend` so với root repo GameAccess.
 - Version 2: commit `f47e11e408849caed16b4ca1c9105642c407009e`.
-- Ứng dụng Mac hiện tại: 0.9.2 (43), tại `~/Applications/GameAccess Studio.app`.
+- Ứng dụng Mac hiện tại: 0.9.3 (44), tại `~/Applications/GameAccess Studio.app`.
 - Kiểm tra gần nhất: endpoint cloud trả `studio-v4`; source repo là `studio-v5` với migration `0008_check_rate_limits.sql`. Chưa xác nhận triển khai v5 lên cloud. Thông tin Version 2/commit bên trên là mốc triển khai đã ghi nhận, không phải bằng chứng source mới đã được publish.
 
 ## Trạng thái cấu hình

@@ -1,6 +1,6 @@
 # GameAccess
 
-GameAccess Studio **0.9.2 (43)** là dịch vụ nền trên Mac, điều khiển bằng web qua Tailscale để tải, tiêm file, ký IPA và quản lý quyền sử dụng game. Mọi file được xử lý trực tiếp trên Mac; điện thoại chỉ gửi lệnh. Không cần tài khoản đăng nhập GameAccess.
+GameAccess Studio **0.9.3 (44)** là dịch vụ nền trên Mac, điều khiển bằng web qua Tailscale để tải, tiêm file, ký IPA và quản lý quyền sử dụng game. Mọi file được xử lý trực tiếp trên Mac; điện thoại chỉ gửi lệnh. Không cần tài khoản đăng nhập GameAccess.
 
 Phần ký dùng mã gốc [iOS App Signer](https://github.com/DanTheMan827/ios-app-signer), được cố định tại commit `ec11473fba2a693d2638d6225fba1873a961cdbb`. Xem [nguồn gốc và giấy phép](macOS/UPSTREAM.md).
 

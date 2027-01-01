@@ -1,6 +1,6 @@
 # GameAccess Studio cho macOS
 
-**Bản hiện tại: 0.9.2 (43)** · Web revision **15** · Runtime iOS **1.2.0 (5)**.
+**Bản hiện tại: 0.9.3 (44)** · Web revision **16** · Runtime iOS **1.2.0 (5)**.
 
 Dịch vụ nền trên Mac để thao tác qua web Tailscale: tải IPA trực tiếp từ Telegram, tiêm file, ký, quản lý game và gửi IPA qua công cụ chính thức của Apple. Không cần đăng nhập GameAccess; Telegram/Apple có kết nối riêng khi sử dụng. Điện thoại chỉ gửi lệnh, file và công việc xử lý nằm trên Mac.
 
@@ -125,5 +125,7 @@ Catalog: `~/Library/Application Support/GameAccess Studio/catalog.json`. Secret:
 Backend cloud độc lập với dịch vụ Mac. Source repo là `studio-v5` với giới hạn IP + Game ID; lượt kiểm tra cloud gần nhất còn trả `studio-v4`, chưa xác nhận triển khai v5. Push GitHub không deploy Worker/database. Xem [kiểm tra tính sẵn sàng](ACCESS_AVAILABILITY_AUDIT.md), [API](../docs/API.md) và [triển khai backend](../docs/DEPLOYMENT.md).
 
 Các kết quả với fixture không bảo đảm mọi IPA được Apple chấp nhận, tốc độ tải thực tế, khả năng chống can thiệp trên thiết bị hoặc uptime tuyệt đối. Runtime overlay không thay thế kiểm soát quyền của máy chủ game. Bộ ví dụ timed-exit độc lập không thay thế GameAccess runtime.
+
+Bản 0.9.3 nhận dạng đúng kết quả upload `No errors, N warning(s), uploading archive…`, giữ cảnh báo eTags và lỗi thật. Chỉ sửa lại trạng thái cũ khi bản ghi có đúng summary thành công, exit 0, output đầy đủ và receipt khớp; không kết nối Apple hoặc upload lại khi đọc lại kết quả. Xem [chi tiết](UPLOAD_WARNINGS_0.9.3.md).
 
 Các thay đổi gần đây: [UI 0.9.0](UI_0.9.0.md), [lô ký 0.9.1](BATCH_SIGNING_0.9.1.md), bản 0.9.2 sửa dọn thư mục đầu ra/bản duyệt cũ và không chờ Keychain khi chỉ dọn file. Các ghi nhận phiên bản cũ là lịch sử kiểm thử, không phải chỉ dẫn thao tác hiện tại.

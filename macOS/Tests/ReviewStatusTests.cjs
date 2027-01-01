@@ -34,3 +34,7 @@ assert.deepEqual(presentIssues(['code : 99999']),['code : 99999']);
 assert.equal(describe({...base,state:'verify_failed',verification:{errors:['=======================================','VERIFY FAILED with 1 errors','Invalid binary (90125)']}}).summary,'Invalid binary (90125)');
 assert.deepEqual(presentIssues(['<img src=x onerror=alert(1)>']),['<img src=x onerror=alert(1)>']);
 console.log('PASS: presentation deduplicates Apple metadata, keeps actionable errors, unknown messages and original full diagnostics');
+
+const etag=describe({...base,state:'delivery_requested',verification:{state:'passed'},deliveryReport:{errors:[],warnings:['java.lang.IllegalArgumentException: eTags cannot be empty. (-18000)'],exitCode:0}});
+assert.equal(etag.tone,'warning');assert.match(etag.title,/eTags/);assert.match(etag.action,/Không upload lại/);assert.match(etag.summary,/Chưa xác nhận/);
+console.log('PASS: acknowledged eTags upload remains a warning with explicit App Store Connect check and no resend instruction');
