@@ -594,7 +594,7 @@ extension AppDelegate {
                     precondition(!state.operationActive,"Batch did not settle")
                 }
                 @MainActor func uploadManifest(_ batch:IPADeliveryBatch)->[[String:Any]] {
-                    batch.deliverable(credentialID:state.appleCredentials!.id).map{["reviewID":$0.id,"verificationID":$0.verification!.id,"sha256":$0.sha256]}
+                    batch.deliverable(credentialID:state.appleCredentials!.id).map{["reviewID":$0.id,"verificationID":batch.authorizationID($0,credentialID:state.appleCredentials!.id)!,"sha256":$0.sha256]}
                 }
                 let batchCredentials=try TransporterCredentials.validated(username:"batch@example.batchInvalid",password:"batch-fixture-app-password",provider:"")
                 state.appleCredentials=batchCredentials;state.loadingAppleConnection=false
@@ -633,7 +633,7 @@ extension AppDelegate {
                 let verifyBatch=try await command("verify_delivery_batch",["gameID":deliveryGame.id,"batchID":queueID,"confirmed":true]);precondition(verifyBatch.0==202)
                 let concurrent=try await command("new");precondition(concurrent.0==409)
                 try await waitDelivery()
-                precondition(verifiedBuilds==["100","101","102","103"] && deliveredBuilds.isEmpty)
+                precondition(verifiedBuilds==["103"] && deliveredBuilds.isEmpty,"Representative calls=\(verifiedBuilds), failure=\(state.error ?? "none")")
                 queue=state.catalog.games.first(where:{$0.id==deliveryGame.id})!.deliveryBatch!
                 let manifest=uploadManifest(queue)
                 precondition(manifest.count==4 && queue.reviews.last?.deliveryState=="delivery_requested")
@@ -657,7 +657,7 @@ extension AppDelegate {
                 precondition(state.catalog.games.first(where:{$0.id==deliveryGame.id})?.deliveryBatch?.id==queueID)
                 let immutableAfter=state.catalog.games.map{($0.id,$0.builtAt,$0.expiresAt,$0.locked)}
                 precondition(immutableBefore.count==immutableAfter.count && zip(immutableBefore,immutableAfter).allSatisfy{a,b in a.0==b.0 && a.1==b.1 && a.2==b.2 && a.3==b.3})
-                print("PASS: batch preparation keeps the already-uploaded last Build; Verify covers four pending items; exact four-item confirmation, warning acceptance, hash/receipt guards, replay protection and persistent per-game results; no key/history changes")
+                print("PASS: batch preparation keeps the already-uploaded last Build; one representative Verify covers four pending clones; exact four-item confirmation, warning acceptance, hash/receipt guards, replay protection and persistent per-game results; no key/history changes")
                 let partialGame=try makeDeliveryFixture("Partial batch delivery",200)
                 state.catalog.games.append(partialGame);try state.persist()
                 _ = try await command("prepare_delivery_batch",["gameID":partialGame.id]);try await waitDelivery()
@@ -687,20 +687,58 @@ extension AppDelegate {
                 state.catalog.games.append(fullGame);try state.persist()
                 _ = try await command("prepare_delivery_batch",["gameID":fullGame.id]);try await waitDelivery()
                 let fullQueue=state.catalog.games.first(where:{$0.id==fullGame.id})!.deliveryBatch!
-                failedVerifyBuild="302"
+                failedVerifyBuild="304"
                 _ = try await command("verify_delivery_batch",["gameID":fullGame.id,"batchID":fullQueue.id,"confirmed":true]);try await waitDelivery()
                 let failedFull=state.catalog.games.first(where:{$0.id==fullGame.id})!.deliveryBatch!
-                precondition(failedFull.reviews[2].deliveryState=="verify_failed" && failedFull.deliverable(credentialID:batchCredentials.id).isEmpty)
+                precondition(failedFull.reviews[4].deliveryState=="verify_failed" && failedFull.deliverable(credentialID:batchCredentials.id).isEmpty)
                 precondition(!verifiedBuilds.contains("303") && !deliveredBuilds.contains("300"))
                 failedVerifyBuild=nil
                 _ = try await command("verify_delivery_batch",["gameID":fullGame.id,"batchID":fullQueue.id,"confirmed":true]);try await waitDelivery()
                 let verifiedFull=state.catalog.games.first(where:{$0.id==fullGame.id})!.deliveryBatch!
                 precondition(verifiedFull.deliverable(credentialID:batchCredentials.id).count==5)
+                precondition(verifiedFull.reviews.filter{$0.verification != nil}.count==1 && verifiedFull.sharedVerification(credentialID:batchCredentials.id) != nil)
+                var tampered=verifiedFull;tampered.reviews[0].sha256=String(repeating:"0",count:64)
+                precondition(tampered.sharedVerification(credentialID:batchCredentials.id)==nil && tampered.deliverable(credentialID:batchCredentials.id).isEmpty)
+                tampered=verifiedFull;tampered.approval?.verificationID=UUID().uuidString
+                precondition(tampered.sharedVerification(credentialID:batchCredentials.id)==nil)
+                precondition(verifiedFull.deliverable(credentialID:"different-account").isEmpty)
+                let restoredProof=StudioState(signer:bridge,storeOverride:store,loadKeychain:false).catalog.games.first(where:{$0.id==fullGame.id})!.deliveryBatch!
+                precondition(restoredProof.sharedVerification(credentialID:batchCredentials.id) != nil)
                 _ = try await command("deliver_delivery_batch",["gameID":fullGame.id,"batchID":fullQueue.id,"manifest":uploadManifest(verifiedFull),"confirmed":true,"warningsAccepted":true]);try await waitDelivery()
-                precondition(deliveredBuilds.suffix(5)==["300","301","302","303","304"] && verifiedBuilds.filter{$0=="300"}.count==1 && verifiedBuilds.filter{$0=="302"}.count==2 && verifiedBuilds.suffix(3)==["302","303","304"])
+                precondition(deliveredBuilds.suffix(5)==["300","301","302","303","304"] && verifiedBuilds.filter{$0=="300"}.isEmpty && verifiedBuilds.filter{$0=="304"}.count==2 && verifiedBuilds.suffix(2)==["304","304"])
                 precondition(state.catalog.games.filter{$0.id==fullGame.id}.count==1 && state.catalog.games.first(where:{$0.id==fullGame.id})?.deliveryBatch?.uploadedCount==5)
-                print("PASS: fresh five-IPA batch Verifies all five, waits for one separate confirmed manifest, and sends all five in ascending Build order with one game identity")
-                print("Remote workflow: 30 integration groups passed; no real games, Apple uploads, Keychain, login items or user files changed")
+                print("PASS: fresh five-IPA batch Verifies exactly one representative, waits for one separate confirmed manifest, and sends all five in ascending Build order with one game identity")
+                let mismatchGame=try makeDeliveryFixture("Changed content must reject shared Verify",400)
+                let changedArtifact=mismatchGame.signedArtifacts![1]
+                let changedPackage=try IPAPackage.extract(URL(fileURLWithPath:changedArtifact.outputPath),into:fileRoot.appendingPathComponent("Changed-clone"))
+                try Data("different content".utf8).write(to:changedPackage.app.appendingPathComponent("Changed.txt"))
+                _ = try Command.require("/usr/bin/codesign",["--force","--sign","-",changedPackage.app.path])
+                try FileManager.default.removeItem(atPath:changedArtifact.outputPath)
+                try changedPackage.export(URL(fileURLWithPath:changedArtifact.outputPath))
+                state.catalog.games.append(mismatchGame);try state.persist()
+                _ = try await command("prepare_delivery_batch",["gameID":mismatchGame.id]);try await waitDelivery()
+                let mismatchQueue=state.catalog.games.first(where:{$0.id==mismatchGame.id})!.deliveryBatch!
+                let callsBeforeMismatch=verifiedBuilds.count,uploadsBeforeMismatch=deliveredBuilds.count
+                _ = try await command("verify_delivery_batch",["gameID":mismatchGame.id,"batchID":mismatchQueue.id,"confirmed":true]);try await waitDelivery()
+                precondition(verifiedBuilds.count==callsBeforeMismatch && deliveredBuilds.count==uploadsBeforeMismatch && state.error?.contains("nội dung khác")==true)
+                precondition(state.catalog.games.first(where:{$0.id==mismatchGame.id})!.deliveryBatch!.approval==nil)
+                // Reuse a real successful representative receipt without another
+                // Apple call; no per-member receipts are invented.
+                let reuseGame=try makeDeliveryFixture("Reuse verified representative",500)
+                state.catalog.games.append(reuseGame);try state.persist()
+                _ = try await command("prepare_delivery_batch",["gameID":reuseGame.id]);try await waitDelivery()
+                let reuseIndex=state.catalog.games.firstIndex(where:{$0.id==reuseGame.id})!
+                var reuseTicket=state.catalog.games[reuseIndex].deliveryBatch!.reviews[4]
+                var reuseReceipt=TransporterVerification(artifactSHA256:reuseTicket.sha256)
+                reuseReceipt.state="passed";reuseReceipt.completedAt=Date();reuseReceipt.driver=TransporterCLI.driver;reuseReceipt.credentialID=batchCredentials.id
+                reuseReceipt.packagePath=try IPAReviewService.file(reuseTicket,root:store.directory).path
+                reuseTicket.verification=reuseReceipt;reuseTicket.deliveryState="delivery_requested";reuseTicket.handedOffAt=Date();reuseTicket.deliveryReport=TransporterDeliveryReport(exitCode:0)
+                state.catalog.games[reuseIndex].deliveryBatch!.reviews[4]=reuseTicket;try state.persist()
+                let callsBeforeReuse=verifiedBuilds.count
+                _ = try await command("verify_delivery_batch",["gameID":reuseGame.id,"batchID":state.catalog.games[reuseIndex].deliveryBatch!.id,"confirmed":true]);try await waitDelivery()
+                precondition(verifiedBuilds.count==callsBeforeReuse && state.catalog.games[reuseIndex].deliveryBatch!.deliverable(credentialID:batchCredentials.id).count==4)
+                print("PASS: representative proof persists and binds exact hashes/account/receipt; altered clone rejected before Apple; successful receipt reused without a new Verify")
+                print("Remote workflow: 31 integration groups passed; no real games, Apple uploads, Keychain, login items or user files changed")
                 try? FileManager.default.removeItem(at:fileRoot)
                 exit(0)
             }catch{try? FileManager.default.removeItem(at:fileRoot);fputs("Remote workflow failed: \(error.localizedDescription)\n",stderr);exit(1)}

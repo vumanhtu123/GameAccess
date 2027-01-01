@@ -340,6 +340,25 @@ enum TransporterCLI {
         }
         return report
     }
+    static func deliverBatchMember(_ ticket:IPAReview,file:URL,credentials:TransporterCredentials,batch:IPADeliveryBatch,root:URL) async throws -> TransporterDeliveryReport {
+        // Keep the single-IPA receipt check above strict. Batch authorization is
+        // explicit and never fabricates Apple Verify results for other members.
+        guard batch.authorizationID(ticket,credentialID:credentials.id) != nil,
+              batch.reviews.contains(where:{$0.id==ticket.id && $0.sha256==ticket.sha256}),
+              try IPAReviewService.digest(file)==ticket.sha256 else{throw StudioError("IPA không thuộc lô đã đối chiếu và Verify.")}
+        if batch.reviews.first(where:{$0.id==ticket.id})?.verifiedForDelivery(credentialID:credentials.id)==true {
+            guard ticket.verification?.packagePath==file.path else{throw StudioError("Đường dẫn IPA khác lần Verify.")}
+        }else {
+            guard let proof=batch.approval,let representative=batch.reviews.first(where:{$0.id==proof.representativeReviewID}),
+                  let receipt=batch.sharedVerification(credentialID:credentials.id),
+                  receipt.packagePath == (try IPAReviewService.file(representative,root:root)).path,
+                  try IPAReviewService.digest(IPAReviewService.file(representative,root:root))==representative.sha256 else{throw StudioError("Không còn IPA đại diện đã Verify.")}
+        }
+        let result=try await execute(ticket,file:file,credentials:credentials,mode:.upload)
+        let report=deliveryReport(result)
+        guard result.succeeded,result.uploaded else{throw TransporterDeliveryFailure(report:report)}
+        return report
+    }
 }
 
 private final class CLITimeoutFlag:@unchecked Sendable {

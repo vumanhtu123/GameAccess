@@ -4,7 +4,7 @@ import AppKit
 @MainActor final class RemoteControl {
     weak var state:StudioState?
     let server:RemoteHTTPServer
-    static let uiRevision=17
+    static let uiRevision=18
     static var appVersion:String {Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""}
     private let csrf=UUID().uuidString+UUID().uuidString
     private var commands:[String]=[]
@@ -258,11 +258,14 @@ import AppKit
         let items:[[String:Any]]=batch.reviews.map {ticket in
             let verification=ticket.verification,report=ticket.deliveryReport
             return ["id":ticket.id,"version":ticket.version,"build":ticket.build,"bundleID":ticket.bundleID,"fileName":ticket.fileName,"sha256":ticket.sha256,"state":ticket.deliveryState,"message":ticket.deliveryMessage,
-                    "verificationID":verification?.id ?? "","needsVerify": !ticket.hasDeliveryAttempt && !ticket.verifiedForDelivery(credentialID:credential),"canDeliver": !ticket.hasDeliveryAttempt && ticket.verifiedForDelivery(credentialID:credential),
-                    "errors":report?.errors ?? verification?.errors ?? [],"warnings":report?.warnings ?? verification?.warnings ?? [],"canSelect":idle]
+                    "verificationID":batch.authorizationID(ticket,credentialID:credential) ?? "","needsVerify":pending.contains(where:{$0.id==ticket.id}),"canDeliver": !ticket.hasDeliveryAttempt && batch.authorizationID(ticket,credentialID:credential) != nil,
+                    "sharedVerify":verification?.allowsUpload != true && batch.sharedVerification(credentialID:credential) != nil,
+                    "errors":report?.errors ?? verification?.errors ?? [],"warnings":report?.warnings ?? (batch.sharedVerification(credentialID:credential) != nil ? batch.warnings(ticket,credentialID:credential):verification?.warnings ?? []),"canSelect":idle]
         }
         return ["available":true,"prepared":true,"id":batch.id,"gameID":game.id,"name":game.name,"total":5,"uploaded":batch.uploadedCount,"uncertain":batch.uncertainCount,"operation":batch.operation ?? "","items":items,
                 "canPrepare":false,"canVerify":idle && ready && !pending.isEmpty,"verifyCount":pending.count,
+                "representativeBuild":batch.representative(credentialID:credential)?.build ?? "","sharedVerified":batch.sharedVerification(credentialID:credential) != nil,
+                "reuseVerification":pending.first?.verification?.allowsUpload==true,
                 "canDeliver":idle && ready && !deliverable.isEmpty,"deliverCount":deliverable.count]
     }
     func snapshot()->[String:Any] {

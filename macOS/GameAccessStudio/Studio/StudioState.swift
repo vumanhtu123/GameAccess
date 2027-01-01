@@ -763,7 +763,7 @@ import UniformTypeIdentifiers
         guard let index=next.games.firstIndex(where:{$0.id==game.id}) else{throw StudioError("Không còn game.")}
         next.games[index].deliveryBatch=batch;next.deliveryBatchGameID=game.id;next.ipaReview=reviews.last
         try store.save(next);catalog=next;committed=true
-        append("Đã duyệt đủ 5 IPA · \(batch.uploadedCount) bản đã được CLI báo gửi. Verify các bản còn lại trước khi xác nhận upload lô.")
+        append("Đã duyệt đủ 5 IPA · \(batch.uploadedCount) bản đã được CLI báo gửi. Verify 1 IPA đại diện trước khi xác nhận upload lô.")
     }
     func reviewDeliveryBatch(_ game:StudioGame) {
         guard !operationActive,!readingIPA else{return}
@@ -785,23 +785,43 @@ import UniformTypeIdentifiers
         let game=try deliveryGame(gameID,batchID:batchID)
         guard let batch=game.deliveryBatch else{throw StudioError("Không có lô IPA.")}
         let pending=batch.needsVerification(credentialID:credentials.id)
-        guard !pending.isEmpty,pending.allSatisfy({["ready","verify_failed","verify_attention","verified","in_transporter"].contains($0.deliveryState)}) else{throw StudioError("Không có bản chưa gửi cần Verify.")}
+        guard pending.count==1,let representative=pending.first,
+              (representative.verification?.allowsUpload==true && representative.verification?.credentialID==credentials.id && representative.verification?.artifactSHA256==representative.sha256) ||
+              (!representative.hasDeliveryAttempt && ["ready","verify_failed","verify_attention","verified","in_transporter"].contains(representative.deliveryState)) else{throw StudioError("Không có IPA đại diện phù hợp để Verify hoặc dùng lại kết quả.")}
         try transporterPreflight();try saveDeliveryOperation(gameID:gameID,operation:"verifying")
         batchWorking=true;error=nil
         Task {
             let activity=ProcessInfo.processInfo.beginActivity(options:[.userInitiated,.idleSystemSleepDisabled],reason:"GameAccess Verify lô IPA")
             defer{ProcessInfo.processInfo.endActivity(activity);try? saveDeliveryOperation(gameID:gameID,operation:nil);batchWorking=false}
             do {
-                for (index,item) in pending.enumerated() {
-                    let current=try deliveryGame(gameID,batchID:batchID)
-                    guard let ticket=current.deliveryBatch?.reviews.first(where:{$0.id==item.id}),!ticket.hasDeliveryAttempt else{throw StudioError("Build đã có lượt gửi; không Verify hoặc gửi lại.")}
-                    append("Verify lô \(index+1)/\(pending.count) · Build \(ticket.build)…")
-                    try saveReview(ticket);try verifyReviewedIPA(id:ticket.id,confirmed:true)
+                let root=store.directory
+                append("Đang đối chiếu nội dung 5 IPA trên Mac; chỉ cho phép khác Build và dữ liệu chữ ký…")
+                let fingerprint=try await Task.detached {
+                    var expected:String?
+                    for ticket in batch.reviews {
+                        let value=try IPAReviewService.clonePayload(ticket,game:game,root:root)
+                        if let expected=expected,value != expected {throw StudioError("Build \(ticket.build) có nội dung khác các bản còn lại. Không thể dùng chung Verify; hãy ký lại lô từ cùng IPA.")}
+                        expected=value
+                    }
+                    return expected!
+                }.value
+                let item=pending[0]
+                if item.verification?.allowsUpload != true || item.verification?.credentialID != credentials.id || item.verification?.artifactSHA256 != item.sha256 {
+                    guard !item.hasDeliveryAttempt else{throw StudioError("Bản đại diện đã có lượt gửi; không Verify lại.")}
+                    append("Verify 1 IPA đại diện · Build \(item.build)…")
+                    try saveReview(item);try verifyReviewedIPA(id:item.id,confirmed:true)
                     while busy {try await Task.sleep(nanoseconds:50_000_000)}
-                    let updated=try deliveryGame(gameID,batchID:batchID)
-                    guard updated.deliveryBatch?.reviews.first(where:{$0.id==ticket.id})?.verifiedForDelivery(credentialID:credentials.id)==true else{throw StudioError("Build \(ticket.build) Verify chưa đạt. Đã dừng lô; xem lỗi/cảnh báo của Build này.")}
                 }
-                append("Verify lô hoàn tất. Đọc cảnh báo từng Build rồi xác nhận upload các bản chưa gửi.")
+                let updated=try deliveryGame(gameID,batchID:batchID)
+                guard let current=updated.deliveryBatch,appleCredentials?.id==credentials.id,
+                      let representative=current.reviews.first(where:{$0.id==item.id}),
+                      let receipt=representative.verification,receipt.allowsUpload,receipt.credentialID==credentials.id,
+                      receipt.artifactSHA256==representative.sha256 else{throw StudioError("IPA đại diện Verify chưa đạt. Đã dừng; xem lỗi/cảnh báo của Build \(item.build).")}
+                var next=catalog
+                guard let index=next.games.firstIndex(where:{$0.id==gameID}) else{throw StudioError("Không còn game.")}
+                next.games[index].deliveryBatch?.approval=IPABatchApproval(batchID:batchID,representativeReviewID:representative.id,verificationID:receipt.id,credentialID:credentials.id,payloadSHA256:fingerprint,members:current.reviews.map{IPABatchApproval.Member(reviewID:$0.id,sha256:$0.sha256)})
+                try store.save(next);catalog=next
+                append("Build \(item.build) Verify thành công; 5 IPA đã đối chiếu nhân bản trên Mac. Đọc cảnh báo rồi xác nhận upload riêng. Apple vẫn kiểm tra từng Build khi nhận.")
             }catch{self.error=error.localizedDescription;append("Đã dừng Verify lô: \(error.localizedDescription)")}
         }
     }
@@ -811,12 +831,12 @@ import UniformTypeIdentifiers
         let game=try deliveryGame(gameID,batchID:batchID)
         guard let batch=game.deliveryBatch else{throw StudioError("Không có lô IPA.")}
         let pending=batch.deliverable(credentialID:credentials.id)
-        guard !pending.isEmpty,manifest.count==pending.count else{throw StudioError("Cần Verify đủ các bản chưa gửi và xác nhận toàn bộ danh sách hiện tại.")}
+        guard !pending.isEmpty,manifest.count==pending.count else{throw StudioError("Cần Verify IPA đại diện và xác nhận toàn bộ danh sách hiện tại.")}
         for (item,entry) in zip(pending,manifest) {
-            guard entry["reviewID"] as? String==item.id,entry["verificationID"] as? String==item.verification?.id,
+            guard entry["reviewID"] as? String==item.id,entry["verificationID"] as? String==batch.authorizationID(item,credentialID:credentials.id),
                   entry["sha256"] as? String==item.sha256 else{throw StudioError("Danh sách, hash hoặc kết quả Verify của lô đã thay đổi. Xác nhận lại.")}
         }
-        guard warningsAccepted || pending.allSatisfy({$0.verification?.warnings.isEmpty==true}) else{throw StudioError("Đọc và chấp nhận cảnh báo của tất cả Build trước khi gửi.")}
+        guard warningsAccepted || pending.allSatisfy({batch.warnings($0,credentialID:credentials.id).isEmpty}) else{throw StudioError("Đọc và chấp nhận cảnh báo của tất cả Build trước khi gửi.")}
         try transporterPreflight();try saveDeliveryOperation(gameID:gameID,operation:"delivering")
         batchWorking=true;error=nil
         Task {
@@ -826,10 +846,10 @@ import UniformTypeIdentifiers
                 for (index,item) in pending.enumerated() {
                     let current=try deliveryGame(gameID,batchID:batchID)
                     guard appleCredentials?.id==credentials.id,let ticket=current.deliveryBatch?.reviews.first(where:{$0.id==item.id}),
-                          !ticket.hasDeliveryAttempt,ticket.verifiedForDelivery(credentialID:credentials.id),ticket.verification?.id==item.verification?.id,ticket.sha256==item.sha256 else{throw StudioError("IPA/kết nối Apple đã thay đổi hoặc đã có lượt gửi. Đã dừng để tránh gửi trùng.")}
+                          !ticket.hasDeliveryAttempt,current.deliveryBatch?.authorizationID(ticket,credentialID:credentials.id)==batch.authorizationID(item,credentialID:credentials.id),ticket.sha256==item.sha256 else{throw StudioError("IPA/kết nối Apple đã thay đổi hoặc đã có lượt gửi. Đã dừng để tránh gửi trùng.")}
                     append("Upload lô \(index+1)/\(pending.count) · Build \(ticket.build)…")
                     try saveReview(ticket)
-                    try deliverReviewedIPA(id:ticket.id,verificationID:item.verification?.id ?? "",sha256:item.sha256,confirmed:true,warningsAccepted:warningsAccepted)
+                    try deliverReviewedIPA(id:ticket.id,verificationID:batch.authorizationID(item,credentialID:credentials.id) ?? "",sha256:item.sha256,confirmed:true,warningsAccepted:warningsAccepted,batchID:batchID)
                     while busy {try await Task.sleep(nanoseconds:50_000_000)}
                     let updated=try deliveryGame(gameID,batchID:batchID)
                     guard updated.deliveryBatch?.reviews.first(where:{$0.id==ticket.id})?.deliveryState=="delivery_requested" else{throw StudioError("Build \(ticket.build) upload chưa xác nhận hoàn tất. Đã dừng; không tự gửi lại Build này.")}
@@ -898,17 +918,27 @@ import UniformTypeIdentifiers
             }
         }
     }
-    func deliverReviewedIPA(id:String,verificationID:String,sha256:String,confirmed:Bool,warningsAccepted:Bool) throws {
+    func deliverReviewedIPA(id:String,verificationID:String,sha256:String,confirmed:Bool,warningsAccepted:Bool,batchID:String?=nil) throws {
         guard confirmed else{throw StudioError("Chỉ gửi sau khi bạn xác nhận rõ trên web hoặc Mac.")}
         guard !busy,!readingIPA else{throw StudioError("Chờ tác vụ trên Mac hoàn tất.")}
         guard var ticket=catalog.ipaReview,ticket.id==id else{throw StudioError("Bản duyệt IPA đã thay đổi.")}
         // Never retry a click whose outcome may already have caused an upload.
         if ["delivery_requested","delivering","delivery_attention"].contains(ticket.deliveryState){throw StudioError("Đã có yêu cầu gửi gói này. Kiểm tra kết quả trong Transporter; không tự gửi lại.")}
-        guard ticket.deliveryState=="verified",let verified=ticket.verification,verified.id==verificationID,verified.allowsUpload,
-              verified.artifactSHA256==ticket.sha256,sha256==ticket.sha256 else{throw StudioError("Chỉ gửi đúng IPA đã Verify thành công; kết quả cũ hoặc lỗi đều bị chặn.")}
-        guard !loadingAppleConnection,let credentials=appleCredentials,verified.credentialID==credentials.id else{throw StudioError("Kết nối Apple đã thay đổi. Verify lại trước khi upload.")}
-        guard verified.warnings.isEmpty || warningsAccepted else{throw StudioError("Đọc và xác nhận các cảnh báo trước khi gửi.")}
-        guard let game=catalog.games.first(where:{$0.id==ticket.gameID}),ticket.matches(game) else{throw StudioError("Game đã thay đổi, xóa hoặc hết hạn.")}
+        guard !loadingAppleConnection,let credentials=appleCredentials else{throw StudioError("Kết nối Apple chưa sẵn sàng.")}
+        guard let game=catalog.games.first(where:{$0.id==ticket.gameID}),ticket.matches(game),sha256==ticket.sha256 else{throw StudioError("Game hoặc IPA đã thay đổi, xóa hoặc hết hạn.")}
+        let batchAuthorization:IPADeliveryBatch?
+        let warnings:[String]
+        if let batchID=batchID {
+            guard let batch=game.deliveryBatch,batch.id==batchID,batch.matches(game),
+                  let authorization=batch.authorizationID(ticket,credentialID:credentials.id),authorization==verificationID,
+                  !ticket.hasDeliveryAttempt else{throw StudioError("Kết quả Verify đại diện hoặc danh sách IPA đã thay đổi. Kiểm tra lại lô.")}
+            batchAuthorization=batch;warnings=batch.warnings(ticket,credentialID:credentials.id)
+        }else {
+            guard ticket.deliveryState=="verified",let verified=ticket.verification,verified.id==verificationID,
+                  verified.allowsUpload,verified.artifactSHA256==ticket.sha256,verified.credentialID==credentials.id else{throw StudioError("Chỉ gửi đúng IPA đã Verify thành công; kết quả cũ hoặc lỗi đều bị chặn.")}
+            batchAuthorization=nil;warnings=verified.warnings
+        }
+        guard warnings.isEmpty || warningsAccepted else{throw StudioError("Đọc và xác nhận các cảnh báo trước khi gửi.")}
         try transporterPreflight()
         ticket.deliveryState="delivering";ticket.deliveryReport=nil;ticket.deliveryMessage="Đã xác nhận upload. Transporter CLI đang đối chiếu và gửi đúng IPA đã Verify…"
         try saveReview(ticket);busy=true;error=nil
@@ -919,6 +949,7 @@ import UniformTypeIdentifiers
                 let frozen=ticket,root=store.directory
                 let file=try await Task.detached{try IPAReviewService.validate(frozen,game:game,root:root)}.value
                 if let driver=transporterDeliver {try await driver(ticket,file,{[weak self] in self?.append($0)})}
+                else if let batch=batchAuthorization {ticket.deliveryReport=try await TransporterCLI.deliverBatchMember(ticket,file:file,credentials:credentials,batch:batch,root:root)}
                 else {ticket.deliveryReport=try await TransporterCLI.deliver(ticket,file:file,credentials:credentials)}
                 ticket.deliveryState="delivery_requested";ticket.handedOffAt=Date();ticket.deliveryMessage="Transporter CLI báo upload hoàn tất. Apple còn xử lý build; kiểm tra kết quả trong App Store Connect/TestFlight. Không tự upload lại."
                 try saveReview(ticket);append(ticket.deliveryMessage)

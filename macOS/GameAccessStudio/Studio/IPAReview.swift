@@ -73,4 +73,67 @@ enum IPAReviewService {
         guard try digest(snapshot)==ticket.sha256 else{throw StudioError("Bản IPA đã duyệt bị thay đổi. Đã dừng gửi; hãy kiểm tra lại IPA.")}
         return snapshot
     }
+    // Compare disposable extraction trees, never modify the frozen IPA. Apple
+    // still validates each upload. Only the main app's Build and signature
+    // bytes may differ; entitlements, signer, code, resources and profile match.
+    static func clonePayload(_ ticket:IPAReview,game:StudioGame,root:URL)throws->String {
+        let archive=try validate(ticket,game:game,root:root)
+        let temporary=root.resolvingSymlinksInPath().appendingPathComponent("Clone Check-"+UUID().uuidString,isDirectory:true)
+        defer{try? FileManager.default.removeItem(at:temporary)}
+        let package=try IPAPackage.extract(archive,into:temporary)
+        guard package.bundle==ticket.bundleID,package.version==ticket.version,package.build==ticket.build else{throw StudioError("Metadata IPA đã thay đổi; không dùng chung Verify.")}
+        _ = try Command.require("/usr/bin/codesign",["--verify","--deep","--strict",package.app.path])
+        try DistributionAudit.validate(package)
+        guard let tree=FileManager.default.enumerator(at:temporary,includingPropertiesForKeys:[.isRegularFileKey,.isSymbolicLinkKey,.isDirectoryKey]) else{throw StudioError("Không đọc được nội dung lô IPA.")}
+        var entries:[[String:String]]=[]
+        for case let url as URL in tree {
+            // Foundation may present /tmp as /private/tmp during enumeration.
+            // Anchor on our unique directory component, not absolute length.
+            guard let boundary=url.path.range(of:"/"+temporary.lastPathComponent+"/") else{throw StudioError("Đường dẫn kiểm tra IPA không hợp lệ.")}
+            let path=String(url.path[boundary.upperBound...])
+            if url.lastPathComponent=="_CodeSignature" {tree.skipDescendants();continue}
+            let values=try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.isDirectoryKey])
+            if values.isSymbolicLink==true {
+                entries.append(["path":path,"link":try FileManager.default.destinationOfSymbolicLink(atPath:url.path)]);continue
+            }
+            let attributes=try FileManager.default.attributesOfItem(atPath:url.path)
+            var entry=["path":path,"mode":String((attributes[.posixPermissions] as? NSNumber)?.intValue ?? 0)]
+            if values.isDirectory==true {entry["type"]="directory";entries.append(entry);continue}
+            guard values.isRegularFile==true else{throw StudioError("IPA chứa kiểu file không hỗ trợ kiểm tra nhân bản.")}
+            if url==package.app.appendingPathComponent("Info.plist") {
+                var info=package.info;info.removeValue(forKey:"CFBundleVersion")
+                entry["plist"]=try canonicalPlist(info)
+            }else {
+                let handle=try FileHandle(forReadingFrom:url)
+                let header=try handle.read(upToCount:4) ?? Data();try handle.close()
+                let magics:Set<Data>=[Data([0xcf,0xfa,0xed,0xfe]),Data([0xce,0xfa,0xed,0xfe]),Data([0xfe,0xed,0xfa,0xcf]),Data([0xca,0xfe,0xba,0xbe]),Data([0xbe,0xba,0xfe,0xca]),Data([0xca,0xfe,0xba,0xbf])]
+                if magics.contains(header),path.hasPrefix("Payload/"+package.app.lastPathComponent+"/") {
+                    let details=try Command.require("/usr/bin/codesign",["--display","--verbose=4",url.path]).text
+                    entry["signer"]=details.components(separatedBy:.newlines).filter{$0.hasPrefix("Authority=") || $0.hasPrefix("TeamIdentifier=") || $0.hasPrefix("Signature=")}.joined(separator:"\n")
+                    let entitlements=try Command.require("/usr/bin/codesign",["--display","--entitlements",":-",url.path]).data
+                    if let start=entitlements.range(of:Data("<?xml".utf8)),let end=entitlements.range(of:Data("</plist>".utf8)),end.upperBound>start.lowerBound {
+                        let plist=try PropertyListSerialization.propertyList(from:entitlements[start.lowerBound..<end.upperBound],format:nil)
+                        entry["entitlements"]=try canonicalPlist(plist)
+                    }else {entry["entitlements"]="none"}
+                    _ = try Command.require("/usr/bin/codesign",["--remove-signature",url.path])
+                }
+                entry["sha256"]=try digest(url)
+            }
+            entries.append(entry)
+        }
+        let data=try JSONSerialization.data(withJSONObject:entries.sorted{($0["path"] ?? "")<($1["path"] ?? "")},options:[.sortedKeys])
+        return SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()
+    }
+    private static func canonicalPlist(_ object:Any)throws->String {
+        func normalized(_ value:Any)throws->Any {
+            if let dict=value as? [String:Any] {return ["dictionary":try dict.mapValues{try normalized($0)}]}
+            if let array=value as? [Any] {return ["array":try array.map{try normalized($0)}]}
+            if let data=value as? Data {return ["data":data.base64EncodedString()]}
+            if let date=value as? Date {return ["date":date.timeIntervalSinceReferenceDate]}
+            if let string=value as? String {return ["string":string]}
+            if let number=value as? NSNumber {return ["number":number]}
+            throw StudioError("Plist không hỗ trợ kiểm tra nhân bản.")
+        }
+        return String(decoding:try JSONSerialization.data(withJSONObject:normalized(object),options:[.sortedKeys]),as:UTF8.self)
+    }
 }

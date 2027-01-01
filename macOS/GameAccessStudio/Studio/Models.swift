@@ -122,12 +122,24 @@ struct IPAReview: Codable, Identifiable, Equatable {
         (game.pendingBuild?.id ?? game.releaseID ?? "")==buildID
     }
 }
+struct IPABatchApproval:Codable,Equatable,Identifiable {
+    struct Member:Codable,Equatable {var reviewID:String;var sha256:String}
+    var id=UUID().uuidString
+    var batchID:String
+    var representativeReviewID:String
+    var verificationID:String
+    var credentialID:String
+    var payloadSHA256:String
+    var members:[Member]
+    var checkedAt=Date()
+}
 struct IPADeliveryBatch:Codable,Equatable,Identifiable {
     var id=UUID().uuidString
     var gameID:String
     var artifactIDs:[String]
     var reviews:[IPAReview]
     var operation:String?
+    var approval:IPABatchApproval?
     func matches(_ game:StudioGame)->Bool {
         guard gameID==game.id,!game.deleted,!game.isExpired,let artifacts=game.signedArtifacts,
               artifacts.count==5,artifactIDs==artifacts.map(\.id),Set(artifactIDs).count==5,
@@ -143,10 +155,40 @@ struct IPADeliveryBatch:Codable,Equatable,Identifiable {
     var uploadedCount:Int {reviews.filter{$0.deliveryState=="delivery_requested"}.count}
     var uncertainCount:Int {reviews.filter{["delivery_attention","delivering"].contains($0.deliveryState)}.count}
     var unattempted:[IPAReview] {reviews.filter{!$0.hasDeliveryAttempt}}
-    func needsVerification(credentialID:String)->[IPAReview] {unattempted.filter{!$0.verifiedForDelivery(credentialID:credentialID)}}
+    func representative(credentialID:String)->IPAReview? {
+        // A known Apple rejection must be resolved, never hidden by a different
+        // member's successful result. More than one rejection blocks sharing.
+        let rejected=reviews.filter{$0.verification?.state=="failed" || $0.deliveryState=="verify_failed"}
+        if !rejected.isEmpty {return rejected.count==1 && !rejected[0].hasDeliveryAttempt ? rejected[0]:nil}
+        if let existing=reviews.last(where:{$0.verification?.allowsUpload==true && $0.verification?.artifactSHA256==$0.sha256 && $0.verification?.credentialID==credentialID}) {return existing}
+        return unattempted.last
+    }
+    func sharedVerification(credentialID:String)->TransporterVerification? {
+        guard let proof=approval,proof.batchID==id,proof.credentialID==credentialID,
+              proof.payloadSHA256.count==64,proof.payloadSHA256.allSatisfy({$0.isHexDigit}),
+              proof.members==reviews.map({IPABatchApproval.Member(reviewID:$0.id,sha256:$0.sha256)}),
+              !reviews.contains(where:{$0.verification?.state=="failed" || $0.deliveryState=="verify_failed"}),
+              let representative=reviews.first(where:{$0.id==proof.representativeReviewID}),
+              let result=representative.verification,result.id==proof.verificationID,result.allowsUpload,
+              result.credentialID==credentialID,result.artifactSHA256==representative.sha256 else{return nil}
+        return result
+    }
+    func authorizationID(_ ticket:IPAReview,credentialID:String)->String? {
+        guard let member=reviews.first(where:{$0.id==ticket.id && $0.sha256==ticket.sha256}) else{return nil}
+        if member.verifiedForDelivery(credentialID:credentialID) {return member.verification?.id}
+        return sharedVerification(credentialID:credentialID) != nil ? approval?.id:nil
+    }
+    func warnings(_ ticket:IPAReview,credentialID:String)->[String] {
+        ticket.verifiedForDelivery(credentialID:credentialID) ? ticket.verification?.warnings ?? [] : sharedVerification(credentialID:credentialID)?.warnings ?? []
+    }
+    func needsVerification(credentialID:String)->[IPAReview] {
+        guard !unattempted.isEmpty,deliverable(credentialID:credentialID).isEmpty,
+              let item=representative(credentialID:credentialID) else{return []}
+        return [item]
+    }
     func deliverable(credentialID:String)->[IPAReview] {
         let remaining=unattempted
-        return !remaining.isEmpty && remaining.allSatisfy{$0.verifiedForDelivery(credentialID:credentialID)} ? remaining:[]
+        return !remaining.isEmpty && remaining.allSatisfy{authorizationID($0,credentialID:credentialID) != nil} ? remaining:[]
     }
 }
 extension IPAReview {
