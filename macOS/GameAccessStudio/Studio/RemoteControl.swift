@@ -4,7 +4,7 @@ import AppKit
 @MainActor final class RemoteControl {
     weak var state:StudioState?
     let server:RemoteHTTPServer
-    static let uiRevision=19
+    static let uiRevision=20
     static var appVersion:String {Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""}
     private let csrf=UUID().uuidString+UUID().uuidString
     private var commands:[String]=[]

@@ -16,7 +16,7 @@ struct StudioError:LocalizedError {let message:String;init(_ message:String){sel
   func fails(_ body:()throws->Void){do{try body();fatalError("Expected rejection")}catch{}}
   let folder=root.appendingPathComponent("Output")
   let old=try make("Output/old.ipa"),latest=try make("Output/latest.ipa"),input=try make("Output/input.ipa"),nested=try make("Output/Sub/nested.IPA")
-  _=try make("Output/keep.txt");_=try make("Output/App.app/embedded.ipa");_=try make("Output/.cache/hidden.ipa")
+  _=try make("Output/keep.txt");_=try make("Output/App.app/embedded.ipa");let hidden=try make("Output/.cache/hidden.ipa")
   let review=try make("Output/Transporter Reviews/id/frozen.ipa"),outside=try make("Outside/escape.ipa")
   try fm.createSymbolicLink(at:folder.appendingPathComponent("link"),withDestinationURL:outside.deletingLastPathComponent())
   try fm.createSymbolicLink(at:folder.appendingPathComponent("alias.ipa"),withDestinationURL:outside)
@@ -27,6 +27,9 @@ struct StudioError:LocalizedError {let message:String;init(_ message:String){sel
   let shallow=try IPACleanup.scan(folder,recursive:false,paths:paths,directories:dirs)
   precondition(shallow.items.map(\.path)==[old.path])
   print("PASS: scans only IPA files, skips symlinks/packages/hidden folders, protects latest/input/Transporter copies, respects recursion")
+  let deep=try IPACleanup.scan(folder,recursive:true,paths:paths,directories:dirs,includeHidden:true)
+  precondition(Set(deep.items.map(\.path))==[old.path,nested.path,hidden.path],deep.items.map(\.path).description)
+  print("PASS: explicit dedicated-folder mode includes hidden IPA while still skipping packages, symlinks and protected directories")
   _=try make("Output/old.ipa","changed content")
   var touched=0
   fails{_=try IPACleanup.execute(plan,paths:paths,directories:dirs,trash:{_ in touched+=1})};precondition(touched==0)
@@ -47,6 +50,6 @@ struct StudioError:LocalizedError {let message:String;init(_ message:String){sel
   fails{_=try IPACleanup.scan(root.appendingPathComponent("Output/Transporter Reviews"),recursive:true,paths:[],directories:dirs)}
   fails{_=try IPACleanup.scan(folder.appendingPathComponent("link"),recursive:true,paths:[],directories:[])}
   print("PASS: >2GB sizes use Int64 without loading IPA data; protected and symlink roots reject")
-  print("IPA cleanup: 5 filesystem groups passed using disposable files and a fixture Trash; no user files touched")
+  print("IPA cleanup: 6 filesystem groups passed using disposable files and a fixture Trash; no user files touched")
  }
 }

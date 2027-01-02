@@ -1,6 +1,6 @@
 # GameAccess Studio cho macOS
 
-**Bản hiện tại: 0.9.6 (47)** · Web revision **19** · Runtime iOS **1.2.0 (5)**.
+**Bản hiện tại: 0.9.7 (48)** · Web revision **20** · Runtime iOS **1.2.0 (5)**.
 
 Dịch vụ nền trên Mac để thao tác qua web Tailscale: tải IPA trực tiếp từ Telegram, tiêm file, ký, quản lý game và gửi IPA qua công cụ chính thức của Apple. Không cần đăng nhập GameAccess; Telegram/Apple có kết nối riêng khi sử dụng. Điện thoại chỉ gửi lệnh, file và công việc xử lý nằm trên Mac.
 
@@ -75,9 +75,9 @@ Nút **Dọn IPA cũ & xóa tiến độ** tự quét:
 - Thư mục đầu ra cụ thể đã chọn và thư mục tải Telegram.
 - Work và các bản IPA duyệt cũ trong `Transporter Reviews`.
 
-Giữ IPA mới nhất của game còn hiệu lực, các Build trong lô hiện tại, đầu vào/file đang dùng và bản duyệt hiện tại. IPA cũ chuyển vào **Thùng rác**, không xóa vĩnh viễn; cần dọn Thùng rác riêng để giải phóng dung lượng. Không sửa history, key hoặc ngày build/hạn dùng. Các mục Telegram đã hoàn tất và tiến độ hiển thị được xóa.
+Từ 0.9.7, **mọi IPA trong Downloads/GameAccess và thư mục con đều được dọn**, kể cả bản đầu ra mới nhất hoặc đầu vào đang chọn khi không có tác vụ chạy. Đầu vào ký/IPA gửi Telegram đã bị dọn được bỏ chọn để không khôi phục bản nháp lỗi. Giữ các bản IPA riêng trong Transporter Reviews cho Verify/Upload; ngoài Downloads/GameAccess vẫn giữ IPA mới nhất/đầu vào. Không sửa history, key hay ngày build/hạn dùng. Các file chuyển vào **Thùng rác** và các mục tiến độ đã xong được xóa; cần dọn Thùng rác riêng để giải phóng dung lượng. Xem [chi tiết](CLEANUP_0.9.7.md).
 
-Không quét tràn toàn bộ Downloads/Desktop/Documents hoặc toàn ổ đĩa. Bỏ qua symlink, package và thư mục ẩn; kiểm tra lại danh tính/trạng thái file trước khi di chuyển. Chặn dọn khi ký, Verify, upload, đọc đầu vào hoặc Telegram đang xử lý/tải file; việc Telegram chỉ chờ đọc Keychain không chặn dọn.
+Không quét tràn toàn bộ Downloads/Desktop/Documents hoặc toàn ổ đĩa. Bỏ qua symlink và package; chỉ quét cả IPA ẩn trong thư mục GameAccess riêng, giữ cache Telegram còn chờ để tiếp tục tải. Kiểm tra lại danh tính/trạng thái file trước khi di chuyển. Chặn dọn khi ký, Verify, upload, đọc đầu vào hoặc Telegram đang xử lý/tải file; việc Telegram chỉ chờ đọc Keychain không chặn dọn.
 
 ## Build và kiểm thử
 

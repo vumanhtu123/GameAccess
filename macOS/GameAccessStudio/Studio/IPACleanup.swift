@@ -33,11 +33,12 @@ enum IPACleanup {
     static func protected(_ path:String,paths:Set<String>,directories:[String])->Bool {
         paths.contains(path) || directories.contains{path==$0 || path.hasPrefix($0+"/")}
     }
-    static func scan(_ folder:URL,recursive:Bool,paths:Set<String>,directories:[String])throws->IPACleanupPlan {
+    static func scan(_ folder:URL,recursive:Bool,paths:Set<String>,directories:[String],includeHidden:Bool=false)throws->IPACleanupPlan {
         let folder=folder.standardizedFileURL,stamp=try IPAFileStamp.read(folder,directory:true)
         guard !protected(folder.path,paths:[],directories:directories) else{throw StudioError("Thư mục này đang được giữ cho IPA Transporter hoặc dữ liệu đang dùng.")}
         var failure:Error?
-        guard let enumerator=FileManager.default.enumerator(at:folder,includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isPackageKey],options:[.skipsHiddenFiles,.skipsPackageDescendants],errorHandler:{_,error in failure=error;return false}) else{throw StudioError("Không đọc được thư mục IPA.")}
+        let options:FileManager.DirectoryEnumerationOptions=includeHidden ? [.skipsPackageDescendants]:[.skipsHiddenFiles,.skipsPackageDescendants]
+        guard let enumerator=FileManager.default.enumerator(at:folder,includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isPackageKey],options:options,errorHandler:{_,error in failure=error;return false}) else{throw StudioError("Không đọc được thư mục IPA.")}
         var items:[IPACleanupItem]=[],kept=0,visited=0
         for case let entry as URL in enumerator {
             let file=entry.standardizedFileURL

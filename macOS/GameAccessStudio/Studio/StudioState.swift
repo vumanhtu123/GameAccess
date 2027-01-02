@@ -155,17 +155,30 @@ import UniformTypeIdentifiers
         status=line;logs.append(line);if logs.count>120 { logs.removeFirst(logs.count-120) }
     }
     var maintenanceBlocked:Bool {operationActive || readingIPA || readingProfile || restoringDraft || telegram.blocksCleanup}
+    private func isCleanupOutput(_ path:String)->Bool {
+        guard path.hasPrefix("/") else{return false}
+        let root=cleanupDefaultOutputDirectory.standardizedFileURL
+        guard root.path==root.resolvingSymlinksInPath().path else{return false}
+        let folder=root.path
+        let file=URL(fileURLWithPath:path).standardizedFileURL.resolvingSymlinksInPath().path
+        return file.hasPrefix(folder+"/")
+    }
     private var cleanupPaths:Set<String> {
         var paths=catalog.games.filter{!$0.deleted && !$0.isExpired}.map(\.outputPath)
         paths += catalog.games.filter{!$0.deleted && !$0.isExpired}.flatMap{($0.signedArtifacts ?? []).map(\.outputPath)}
         paths += [ipaPath,selectedSource?.path ?? "",catalog.ipaReview?.sourcePath ?? ""]
         paths += files.map(\.path)
-        paths += telegram.protectedUploads
         paths += [telegram.exportSelection?.path ?? ""]
+        // The dedicated Downloads/GameAccess folder is explicitly cleared,
+        // including current exports and idle file selections. Frozen delivery
+        // copies are stored separately and remain protected below.
+        paths=paths.filter{!isCleanupOutput($0)}
+        paths += telegram.protectedUploads
         return Set(paths.filter{!$0.isEmpty}.map{URL(fileURLWithPath:$0).standardizedFileURL.resolvingSymlinksInPath().path})
     }
     private var cleanupDirectories:[String] {
         var directories=[inputCache?.path ?? ""]
+        directories.append(telegram.cache.path) // Keep resumable TDLib data.
         directories += telegram.protectedUploads.map{URL(fileURLWithPath:$0).deletingLastPathComponent().path}
         // CLI work is serialized by busy. Only the currently reviewed package
         // can still be used; retired snapshots must be eligible for cleanup.
@@ -209,6 +222,7 @@ import UniformTypeIdentifiers
         }
         busy=true;cleanupWorking=true;cleanupMessage="Đang tự quét IPA cũ trên Mac…";status=cleanupMessage;error=nil
         let roots=folders,initialErrors=setupErrors,skipped=skippedFolders
+        let dedicated=cleanupDefaultOutputDirectory.standardizedFileURL.resolvingSymlinksInPath().path
         Task {
             defer{busy=false;cleanupWorking=false}
             let result=await Task.detached{()->IPACleanupResult in
@@ -216,7 +230,7 @@ import UniformTypeIdentifiers
                 var plans:[IPACleanupPlan]=[]
                 // Finish scanning all roots before the first filesystem move.
                 for root in roots {
-                    do{plans.append(try IPACleanup.scan(root,recursive:true,paths:paths,directories:directories))}
+                    do{plans.append(try IPACleanup.scan(root,recursive:true,paths:paths,directories:directories,includeHidden:root.path==dedicated))}
                     catch{result.errors.append("\(root.path): \(error.localizedDescription)")}
                 }
                 guard plans.reduce(0,{$0+$1.items.count})<=1000 else{result.errors.append("Có hơn 1.000 IPA; chưa dọn file nào.");return result}
@@ -227,6 +241,20 @@ import UniformTypeIdentifiers
                 return result
             }.value
             var issues=result.errors
+            let moved=Set(result.moved)
+            let cleanedInput=[ipaPath,selectedSource?.path ?? ""].contains{path in
+                isCleanupOutput(path) && (moved.contains(URL(fileURLWithPath:path).standardizedFileURL.resolvingSymlinksInPath().path) || !FileManager.default.fileExists(atPath:path))
+            }
+            if cleanedInput {
+                clearIPA();inputURL="";formID=UUID().uuidString
+                do {
+                    let draft=try JSONEncoder().encode(SigningDraft.capture(self))
+                    let file=store.directory.appendingPathComponent("signing-draft.json")
+                    try draft.write(to:file,options:.atomic)
+                    try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+                }catch{issues.append("Chưa xóa được đầu vào trong bản nháp ký: \(error.localizedDescription)")}
+            }
+            if let selection=telegram.exportSelection,isCleanupOutput(selection.path),!FileManager.default.fileExists(atPath:selection.path) {telegram.exportSelection=nil}
             var clearedDownloads=0,clearedUploads=0
             do{clearedDownloads=try telegram.clearFinishedDownloads(cleanedPaths:Set(result.moved))}catch{issues.append("Chưa dọn được tiến độ Telegram: \(error.localizedDescription)")}
             do{clearedUploads=try telegram.clearFinishedUploads()}catch{issues.append("Chưa dọn được tiến độ gửi Telegram: \(error.localizedDescription)")}
@@ -237,7 +265,7 @@ import UniformTypeIdentifiers
             }
             cleanupMessage="Đã chuyển \(result.moved.count) IPA cũ vào Thùng rác (\(ByteCountFormatter.string(fromByteCount:result.bytes,countStyle:.file))) và xóa tiến độ hiển thị cùng \(clearedDownloads) mục tải xong trên Telegram, \(clearedUploads) mục gửi đã kết thúc."
             cleanupMessage += "\nĐã quét: "+roots.map(\.path).joined(separator:"; ")+"."
-            cleanupMessage += "\nGiữ IPA mới nhất của game, các bản trong lô hiện tại, đầu vào đang dùng và bản duyệt hiện tại."
+            cleanupMessage += "\nDownloads/GameAccess: dọn cả IPA đầu vào và đầu ra mới nhất. Giữ history/key, bản IPA riêng để Verify/Upload và dữ liệu Telegram còn chờ. Ngoài thư mục này vẫn giữ IPA mới nhất và đầu vào đang dùng."
             if !skipped.isEmpty {cleanupMessage += "\nKhông quét toàn bộ thư mục quá rộng: "+skipped.joined(separator:"; ")+". Thư mục GameAccess riêng vẫn được quét."}
             if !issues.isEmpty {cleanupMessage += "\nChưa dọn được: "+issues.joined(separator:"\n");error=cleanupMessage}
             status=cleanupMessage;SessionLog.append(cleanupMessage)
@@ -686,8 +714,12 @@ import UniformTypeIdentifiers
         if let batch=game.deliveryBatch,batch.matches(game),let retained=batch.reviews.first(where:{$0.buildID==(artifact?.id ?? game.pendingBuild?.id ?? game.releaseID ?? "")}) {
             try saveReview(retained);append("Đã mở kết quả đã lưu của Build \(retained.build); không tạo lượt gửi mới.");return
         }
-        if let retained=catalog.ipaReview,retained.matches(game),retained.buildID==(artifact?.id ?? game.pendingBuild?.id ?? game.releaseID ?? ""),retained.hasDeliveryAttempt {
-            try saveReview(retained);return
+        if let retained=catalog.ipaReview,retained.matches(game),retained.buildID==(artifact?.id ?? game.pendingBuild?.id ?? game.releaseID ?? "") {
+            if !retained.hasDeliveryAttempt {
+                let root=store.directory
+                _ = try await Task.detached{try IPAReviewService.validate(retained,game:game,root:root)}.value
+            }
+            try saveReview(retained);append("Đã mở bản IPA duyệt đã lưu, kể cả khi file đầu ra trong Downloads/GameAccess đã dọn.");return
         }
         let root=store.directory
         let ticket=try await Task.detached{try IPAReviewService.prepare(game,root:root,artifact:artifact)}.value

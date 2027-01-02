@@ -1,6 +1,6 @@
 # GameAccess
 
-GameAccess Studio **0.9.6 (47)** là dịch vụ nền trên Mac, điều khiển bằng web qua Tailscale để tải, tiêm file, ký IPA và quản lý quyền sử dụng game. Mọi file được xử lý trực tiếp trên Mac; điện thoại chỉ gửi lệnh. Không cần tài khoản đăng nhập GameAccess.
+GameAccess Studio **0.9.7 (48)** là dịch vụ nền trên Mac, điều khiển bằng web qua Tailscale để tải, tiêm file, ký IPA và quản lý quyền sử dụng game. Mọi file được xử lý trực tiếp trên Mac; điện thoại chỉ gửi lệnh. Không cần tài khoản đăng nhập GameAccess.
 
 Phần ký dùng mã gốc [iOS App Signer](https://github.com/DanTheMan827/ios-app-signer), được cố định tại commit `ec11473fba2a693d2638d6225fba1873a961cdbb`. Xem [nguồn gốc và giấy phép](macOS/UPSTREAM.md).
 
@@ -13,7 +13,7 @@ Phần ký dùng mã gốc [iOS App Signer](https://github.com/DanTheMan827/ios-
 - **Hạn 90 ngày từ lúc build/ký thành công**: bản cập nhật thay ngày bắt đầu và hạn của game, không tạo game/key mới. Đây là hạn quản lý GameAccess, không đọc hoặc thay đổi hạn TestFlight do Apple quản lý.
 - **Duyệt IPA → Verify → xem lỗi/cảnh báo → xác nhận Upload**. Verify dùng Apple altool; sau xác nhận riêng, upload dùng công cụ Transporter/Aspera chính thức ở nền. Warning không chặn upload sau khi được chấp nhận; error vẫn chặn. Đối chiếu Version, Build, Bundle ID và SHA-256 trước khi gửi; không tự upload hoặc gửi lại khi kết quả chưa rõ.
 - **Telegram tải trực tiếp về Mac**: chọn IPA từ tin nhắn đã lưu hoặc liên kết nhóm/kênh tài khoản có quyền truy cập; có tiến độ, tạm dừng và tiếp tục. Không tải qua điện thoại.
-- **Dọn IPA cũ bằng một nút**: quét `Downloads/GameAccess`, thư mục đầu ra cụ thể, Work và các bản duyệt cũ. Giữ IPA mới nhất, các IPA trong lô hiện tại, đầu vào và bản đang duyệt; chuyển file cũ vào Thùng rác. Không quét tràn toàn bộ Downloads/Desktop/Documents. Dọn file không phải chờ Telegram đọc Keychain.
+- **Dọn IPA và tiến độ bằng một nút**: chuyển mọi IPA trong `Downloads/GameAccess` và thư mục con vào Thùng rác, kể cả đầu ra mới nhất và đầu vào đang được chọn khi không có tác vụ chạy. Giữ history/key và bản IPA riêng để Verify/Upload. Ngoài thư mục này vẫn bảo vệ IPA mới nhất/đầu vào; không quét tràn Downloads/Desktop/Documents. Xem [quy tắc dọn 0.9.7](macOS/CLEANUP_0.9.7.md).
 - **Dịch vụ nền tự chạy khi đăng nhập Mac**, dùng chữ ký Mac cố định để giữ danh tính qua cập nhật. Không cần cửa sổ app hoặc quyền điều khiển GUI Transporter trong luồng CLI hiện tại.
 
 ## Mã nguồn trong repo
